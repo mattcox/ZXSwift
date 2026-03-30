@@ -1,0 +1,5 @@
+The ROM files ZXSpectrum16.rom, ZXSpectrum48.rom and ZXSpectrum128.rom are copyright Amstrad.
+
+Amstrad have kindly given their permission for the redistribution of their copyrighted material but retain that copyright.
+
+See http://groups.google.com/group/comp.sys.amstrad.8bit/msg/c092cc4d4943131e for more details.
