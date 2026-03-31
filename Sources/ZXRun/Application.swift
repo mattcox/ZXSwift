@@ -44,6 +44,12 @@ struct ZXRun: AsyncParsableCommand {
 	@Option(name: .long, help: "Optional output path for writing the resulting tape deck as a TAP file", transform: URL.init(fileURLWithPath:))
 	var saveTap: URL?
 
+	@Option(name: .long, help: "Optional path to load a machine snapshot before execution", transform: URL.init(fileURLWithPath:))
+	var loadSnapshot: URL?
+
+	@Option(name: .long, help: "Optional output path for writing a machine snapshot after execution", transform: URL.init(fileURLWithPath:))
+	var saveSnapshot: URL?
+
 	@Option(name: .long, parsing: .upToNextOption, help: "ZX keys to hold for the whole run (e.g. --hold-key a --hold-key enter)")
 	var holdKey: [String] = []
 
@@ -79,6 +85,12 @@ struct ZXRun: AsyncParsableCommand {
 			}
 		}
 
+		if let loadSnapshot {
+			guard FileManager.default.fileExists(atPath: loadSnapshot.path()) else {
+				throw ValidationError("Snapshot file does not exist: \(loadSnapshot.path())")
+			}
+		}
+
 		if autoLoadTape && tap == nil {
 			throw ValidationError("--auto-load-tape requires --tap")
 		}
@@ -99,8 +111,8 @@ struct ZXRun: AsyncParsableCommand {
 			throw ValidationError("--repeat is not supported with --trace")
 		}
 
-		if repeatCount > 1 && (dumpFrame != nil || dumpAudio != nil || saveTap != nil) {
-			throw ValidationError("--repeat cannot be combined with --dump-frame, --dump-audio, or --save-tap")
+		if repeatCount > 1 && (dumpFrame != nil || dumpAudio != nil || saveTap != nil || saveSnapshot != nil) {
+			throw ValidationError("--repeat cannot be combined with --dump-frame, --dump-audio, --save-tap, or --save-snapshot")
 		}
 
 		if let cycles, cycles <= 0 {
@@ -149,7 +161,9 @@ struct ZXRun: AsyncParsableCommand {
 				selectedModel: selectedModel,
 				romProvider: provider,
 				computeHash: shouldComputeHash,
-				shouldDumpArtifacts: attempt == 1
+				shouldDumpArtifacts: attempt == 1,
+				loadSnapshotPath: loadSnapshot,
+				saveSnapshotPath: saveSnapshot
 			)
 
 			if let baseline {
@@ -200,9 +214,15 @@ struct ZXRun: AsyncParsableCommand {
 		selectedModel: Model,
 		romProvider: any ROMProvider,
 		computeHash: Bool,
-		shouldDumpArtifacts: Bool
+		shouldDumpArtifacts: Bool,
+		loadSnapshotPath: URL?,
+		saveSnapshotPath: URL?
 	) throws -> RunSummary {
 		let machine = try ZXSpectrum(model: selectedModel, romProvider: romProvider)
+		if let loadSnapshotPath {
+			let snapshot = try readSnapshot(from: loadSnapshotPath)
+			try machine.restore(snapshot: snapshot)
+		}
 		if let tap {
 			let tapeData = try Data(contentsOf: tap)
 			try machine.insertTape(data: tapeData)
@@ -303,6 +323,11 @@ struct ZXRun: AsyncParsableCommand {
 			try tapeData.write(to: saveTap, options: .atomic)
 		}
 
+		if shouldDumpArtifacts, let saveSnapshotPath {
+			let snapshot = machine.makeSnapshot()
+			try writeSnapshot(snapshot, to: saveSnapshotPath)
+		}
+
 		let hash = computeHash ? checkpointHashString(for: machine) : nil
 		return RunSummary(
 			totalCycles: totalCycles,
@@ -365,6 +390,30 @@ struct ZXRun: AsyncParsableCommand {
 		data.append(UInt8(truncatingIfNeeded: value >> 8))
 		data.append(UInt8(truncatingIfNeeded: value >> 16))
 		data.append(UInt8(truncatingIfNeeded: value >> 24))
+	}
+
+	private func readSnapshot(from url: URL) throws -> ZXSpectrum.Snapshot {
+		let data = try Data(contentsOf: url)
+		let decoder = PropertyListDecoder()
+		do {
+			return try decoder.decode(ZXSpectrum.Snapshot.self, from: data)
+		}
+		catch {
+			throw ValidationError("Failed to decode snapshot at \(url.path()): \(error)")
+		}
+	}
+
+	private func writeSnapshot(_ snapshot: ZXSpectrum.Snapshot, to url: URL) throws {
+		let encoder = PropertyListEncoder()
+		encoder.outputFormat = .binary
+		let data: Data
+		do {
+			data = try encoder.encode(snapshot)
+		}
+		catch {
+			throw ValidationError("Failed to encode snapshot for \(url.path()): \(error)")
+		}
+		try data.write(to: url, options: .atomic)
 	}
 
 	private func checkpointHashString(for machine: ZXSpectrum) -> String {

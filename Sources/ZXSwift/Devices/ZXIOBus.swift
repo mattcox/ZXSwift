@@ -10,7 +10,7 @@ import EmulatorKit
 import Foundation
 import Z80
 
-public enum ZXKey: CaseIterable, Hashable, Sendable {
+public enum ZXKey: CaseIterable, Hashable, Sendable, Codable {
 	case capsShift
 	case z
 	case x
@@ -165,7 +165,7 @@ public extension ZXKey {
 	}
 }
 
-public struct ZXKempstonJoystickState: OptionSet, Sendable {
+public struct ZXKempstonJoystickState: OptionSet, Sendable, Codable {
 	public let rawValue: UInt8
 
 	public init(rawValue: UInt8) {
@@ -284,6 +284,51 @@ struct ZXIOBus: Z80CompatibleIOBus {
 			}
 			keyboardLookupByHighAddress[high] = keyboardBits
 		}
+	}
+}
+
+extension ZXIOBus {
+	struct Snapshot: Sendable, Codable {
+		let keyboardRows: [UInt8]
+		let borderColor: UInt8
+		let earInputHigh: Bool
+		let beeperHigh: Bool
+		let kempstonState: UInt8
+		let pending128PagingValue: UInt8?
+	}
+
+	func makeSnapshot() -> Snapshot {
+		Snapshot(
+			keyboardRows: keyboardRows,
+			borderColor: borderColor,
+			earInputHigh: earInputHigh,
+			beeperHigh: beeperHigh,
+			kempstonState: kempstonState,
+			pending128PagingValue: pending128PagingValue
+		)
+	}
+
+	mutating func restore(snapshot: Snapshot) throws {
+		guard snapshot.keyboardRows.count == 8 else {
+			throw ZXError.invalidSnapshot(
+				reason: "ZXIOBus keyboard row count mismatch. Expected 8 rows, got \(snapshot.keyboardRows.count)."
+			)
+		}
+		for (index, row) in snapshot.keyboardRows.enumerated() {
+			guard (row & 0xE0) == 0 else {
+				throw ZXError.invalidSnapshot(
+					reason: "ZXIOBus keyboard row \(index) has invalid bits set: 0x\(String(row, radix: 16))."
+				)
+			}
+		}
+
+		keyboardRows = snapshot.keyboardRows
+		borderColor = snapshot.borderColor & 0x07
+		earInputHigh = snapshot.earInputHigh
+		beeperHigh = snapshot.beeperHigh
+		kempstonState = snapshot.kempstonState & 0x1F
+		pending128PagingValue = snapshot.pending128PagingValue
+		rebuildKeyboardLookup()
 	}
 }
 

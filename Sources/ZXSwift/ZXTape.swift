@@ -7,7 +7,7 @@
 
 import Foundation
 
-public struct ZXTapeImage: Equatable, Sendable {
+public struct ZXTapeImage: Equatable, Sendable, Codable {
 	public let blocks: [ZXTapeBlock]
 
 	public init(blocks: [ZXTapeBlock]) {
@@ -74,7 +74,7 @@ public struct ZXTapeImage: Equatable, Sendable {
 	}
 }
 
-public struct ZXTapeBlock: Equatable, Sendable {
+public struct ZXTapeBlock: Equatable, Sendable, Codable {
 	public let flag: UInt8
 	public let payload: Data
 	public let checksum: UInt8
@@ -148,5 +148,24 @@ struct ZXTapeDeck {
 			return nil
 		}
 		return ZXTapeImage(blocks: blocks)
+	}
+
+	struct Snapshot: Sendable, Codable {
+		let blocks: [ZXTapeBlock]
+		let index: Int
+	}
+
+	func makeSnapshot() -> Snapshot {
+		Snapshot(blocks: blocks, index: index)
+	}
+
+	mutating func restore(snapshot: Snapshot) throws {
+		guard snapshot.index >= 0 && snapshot.index <= snapshot.blocks.count else {
+			throw ZXError.invalidSnapshot(
+				reason: "Tape deck index \(snapshot.index) is out of range for \(snapshot.blocks.count) blocks."
+			)
+		}
+		blocks = snapshot.blocks
+		index = snapshot.index
 	}
 }

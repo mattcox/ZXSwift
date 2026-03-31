@@ -60,3 +60,22 @@ extension ZXMemoryBus16: Resettable {
 		ram = Data(repeating: 0x00, count: ram.count)
 	}
 }
+
+extension ZXMemoryBus16 {
+	struct Snapshot: Sendable, Codable {
+		let ram: Data
+	}
+
+	func makeSnapshot() -> Snapshot {
+		Snapshot(ram: ram)
+	}
+
+	mutating func restore(snapshot: Snapshot) throws {
+		guard snapshot.ram.count == ram.count else {
+			throw ZXError.invalidSnapshot(
+				reason: "ZXMemoryBus16 RAM size mismatch. Expected \(ram.count) bytes, got \(snapshot.ram.count)."
+			)
+		}
+		ram = snapshot.ram
+	}
+}

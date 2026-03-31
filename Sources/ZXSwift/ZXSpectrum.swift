@@ -10,7 +10,7 @@ import EmulatorKit
 import Foundation
 import Z80
 
-public enum ZXInputEvent: Sendable, Equatable {
+public enum ZXInputEvent: Sendable, Equatable, Codable {
 	case keyDown(ZXKey)
 	case keyUp(ZXKey)
 	case clearAllKeys
@@ -360,5 +360,128 @@ extension ZXSpectrum: Resettable {
 		frameCounter = 0
 		tapeDeck.eject()
 		pendingInputEvents.removeAll(keepingCapacity: false)
+	}
+}
+
+public extension ZXSpectrum {
+	struct Snapshot: Sendable, Codable {
+		enum MemorySnapshot: Sendable, Codable {
+			case spectrum16(ZXMemoryBus16.Snapshot)
+			case spectrum48(ZXMemoryBus48.Snapshot)
+			case spectrum128(ZXMemoryBus128.Snapshot)
+		}
+
+		let model: Model
+		let processorState: Z80.State
+		let memorySnapshot: MemorySnapshot
+		let ioSnapshot: ZXIOBus.Snapshot
+		let totalCycles: UInt64
+		let pendingFrame: FrameBuffer<UInt32>?
+		let pendingAudio: AudioBuffer<Int16>?
+		let cyclesUntilFrame: Int
+		let audioCycleAccumulator: Int
+		let frameCounter: UInt64
+		let tapeDeckSnapshot: ZXTapeDeck.Snapshot
+		let pendingInputEvents: [ZXInputEvent]
+	}
+}
+
+extension ZXSpectrum: SnapshotCodableMachine {
+	public func makeSnapshot() -> Snapshot {
+		guard let io = ports as? ZXIOBus else {
+			preconditionFailure("Unexpected IO bus type \(type(of: ports)); expected ZXIOBus.")
+		}
+
+		return Snapshot(
+			model: model,
+			processorState: processor.makeState(),
+			memorySnapshot: makeMemorySnapshot(),
+			ioSnapshot: io.makeSnapshot(),
+			totalCycles: totalCycles,
+			pendingFrame: pendingFrame,
+			pendingAudio: pendingAudio,
+			cyclesUntilFrame: cyclesUntilFrame,
+			audioCycleAccumulator: audioCycleAccumulator,
+			frameCounter: frameCounter,
+			tapeDeckSnapshot: tapeDeck.makeSnapshot(),
+			pendingInputEvents: pendingInputEvents
+		)
+	}
+
+	public func restore(snapshot: Snapshot) throws {
+		guard snapshot.model == model else {
+			throw ZXError.invalidSnapshot(
+				reason: "Snapshot model mismatch. Snapshot is \(snapshot.model.displayName), machine is \(model.displayName)."
+			)
+		}
+
+		processor.restore(state: snapshot.processorState)
+		try restoreMemory(from: snapshot.memorySnapshot)
+
+		guard var io = ports as? ZXIOBus else {
+			throw ZXError.invalidSnapshot(
+				reason: "Unexpected IO bus type \(type(of: ports)); expected ZXIOBus."
+			)
+		}
+		try io.restore(snapshot: snapshot.ioSnapshot)
+		ports = io
+
+		totalCycles = snapshot.totalCycles
+		pendingFrame = snapshot.pendingFrame
+		pendingAudio = snapshot.pendingAudio
+		cyclesUntilFrame = snapshot.cyclesUntilFrame
+		audioCycleAccumulator = snapshot.audioCycleAccumulator
+		frameCounter = snapshot.frameCounter
+		try tapeDeck.restore(snapshot: snapshot.tapeDeckSnapshot)
+		pendingInputEvents = snapshot.pendingInputEvents
+	}
+
+	private func makeMemorySnapshot() -> Snapshot.MemorySnapshot {
+		switch model {
+			case .spectrum16K:
+				guard let memory16 = memory as? ZXMemoryBus16 else {
+					preconditionFailure("Unexpected memory bus type \(type(of: memory)); expected ZXMemoryBus16.")
+				}
+				return .spectrum16(memory16.makeSnapshot())
+			case .spectrum48K:
+				guard let memory48 = memory as? ZXMemoryBus48 else {
+					preconditionFailure("Unexpected memory bus type \(type(of: memory)); expected ZXMemoryBus48.")
+				}
+				return .spectrum48(memory48.makeSnapshot())
+			case .spectrum128k:
+				guard let memory128 = memory as? ZXMemoryBus128 else {
+					preconditionFailure("Unexpected memory bus type \(type(of: memory)); expected ZXMemoryBus128.")
+				}
+				return .spectrum128(memory128.makeSnapshot())
+		}
+	}
+
+	private func restoreMemory(from snapshot: Snapshot.MemorySnapshot) throws {
+		switch snapshot {
+			case .spectrum16(let snapshot16):
+				guard var memory16 = memory as? ZXMemoryBus16 else {
+					throw ZXError.invalidSnapshot(
+						reason: "Unexpected memory bus type \(type(of: memory)); expected ZXMemoryBus16."
+					)
+				}
+				try memory16.restore(snapshot: snapshot16)
+				memory = memory16
+			case .spectrum48(let snapshot48):
+				guard var memory48 = memory as? ZXMemoryBus48 else {
+					throw ZXError.invalidSnapshot(
+						reason: "Unexpected memory bus type \(type(of: memory)); expected ZXMemoryBus48."
+					)
+				}
+				try memory48.restore(snapshot: snapshot48)
+				memory = memory48
+			case .spectrum128(let snapshot128):
+				guard var memory128 = memory as? ZXMemoryBus128 else {
+					throw ZXError.invalidSnapshot(
+						reason: "Unexpected memory bus type \(type(of: memory)); expected ZXMemoryBus128."
+					)
+				}
+				try memory128.restore(snapshot: snapshot128)
+				memory = memory128
+		}
 	}
 }

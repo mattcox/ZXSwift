@@ -391,6 +391,171 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertEqual(decoded.blocks.first?.payload, payload)
 	}
 
+	func testSpectrumSnapshotRoundTripRestoresRuntimeState() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+
+		let tapePayload = Data([0x10, 0x20, 0x30])
+		try machine.insertTape(data: makeTapBlock(flag: 0xFF, payload: tapePayload))
+
+		_ = try machine.step(cycleBudget: Model.spectrum48K.cyclesPerFrame)
+		machine.keyDown(.a) // queued, not yet applied
+		let checkpointBefore = MachineCheckpoint(
+			totalCycles: machine.totalCycles,
+			programCounter: machine.processor.registers.PC.value,
+			stackPointer: machine.processor.registers.SP.value,
+			af: machine.processor.registers.AF.value,
+			bc: machine.processor.registers.BC.value,
+			de: machine.processor.registers.DE.value,
+			hl: machine.processor.registers.HL.value,
+			ix: machine.processor.registers.IX.value,
+			iy: machine.processor.registers.IY.value,
+			borderColor: machine.borderColor,
+			memoryHash: hashMemory(of: machine)
+		)
+		let snapshot = machine.makeSnapshot()
+
+		_ = machine.consumeFrameIfReady()
+		_ = machine.consumeAudioIfReady()
+		machine.clearAllKeys()
+		machine.ejectTape()
+		_ = try machine.step(cycleBudget: 8)
+		machine.reset()
+
+		try machine.restore(snapshot: snapshot)
+		let checkpointAfter = MachineCheckpoint(
+			totalCycles: machine.totalCycles,
+			programCounter: machine.processor.registers.PC.value,
+			stackPointer: machine.processor.registers.SP.value,
+			af: machine.processor.registers.AF.value,
+			bc: machine.processor.registers.BC.value,
+			de: machine.processor.registers.DE.value,
+			hl: machine.processor.registers.HL.value,
+			ix: machine.processor.registers.IX.value,
+			iy: machine.processor.registers.IY.value,
+			borderColor: machine.borderColor,
+			memoryHash: hashMemory(of: machine)
+		)
+
+		XCTAssertEqual(checkpointAfter, checkpointBefore)
+		let expectedRemainingBlocks = max(0, snapshot.tapeDeckSnapshot.blocks.count - snapshot.tapeDeckSnapshot.index)
+		XCTAssertEqual(machine.remainingTapeBlocks, expectedRemainingBlocks)
+		XCTAssertEqual(machine.makeTapeImage()?.blocks.first?.payload, snapshot.tapeDeckSnapshot.blocks.first?.payload)
+
+		let restoredFrame = machine.consumeFrameIfReady()
+		let restoredAudio = machine.consumeAudioIfReady()
+		XCTAssertEqual(restoredFrame?.timestampCycles, snapshot.pendingFrame?.timestampCycles)
+		XCTAssertEqual(restoredAudio?.timestampCycles, snapshot.pendingAudio?.timestampCycles)
+		XCTAssertEqual(restoredAudio?.samples.count, snapshot.pendingAudio?.samples.count)
+
+		let beforeStep = machine.ports.read(0xFDFE)
+		XCTAssertEqual(beforeStep & 0x01, 0x01)
+		_ = try machine.step(cycleBudget: 4)
+		let afterStep = machine.ports.read(0xFDFE)
+		XCTAssertEqual(afterStep & 0x01, 0x00)
+	}
+
+	func testSpectrumSnapshotBinaryPropertyListRoundTripRestoresState() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+
+		try machine.insertTape(data: makeTapBlock(flag: 0xFF, payload: Data([0xDE, 0xAD, 0xBE])))
+		machine.ports.write(0x00FE, 0x03)
+		_ = try machine.step(cycleBudget: Model.spectrum48K.cyclesPerFrame)
+		machine.keyDown(.enter)
+
+		let expected = MachineCheckpoint(
+			totalCycles: machine.totalCycles,
+			programCounter: machine.processor.registers.PC.value,
+			stackPointer: machine.processor.registers.SP.value,
+			af: machine.processor.registers.AF.value,
+			bc: machine.processor.registers.BC.value,
+			de: machine.processor.registers.DE.value,
+			hl: machine.processor.registers.HL.value,
+			ix: machine.processor.registers.IX.value,
+			iy: machine.processor.registers.IY.value,
+			borderColor: machine.borderColor,
+			memoryHash: hashMemory(of: machine)
+		)
+		let expectedBlocks = machine.remainingTapeBlocks
+
+		let encoder = PropertyListEncoder()
+		encoder.outputFormat = .binary
+		let encoded = try encoder.encode(machine.makeSnapshot())
+
+		let decoded = try PropertyListDecoder().decode(ZXSpectrum.Snapshot.self, from: encoded)
+		let restoredMachine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		try restoredMachine.restore(snapshot: decoded)
+
+		let restored = MachineCheckpoint(
+			totalCycles: restoredMachine.totalCycles,
+			programCounter: restoredMachine.processor.registers.PC.value,
+			stackPointer: restoredMachine.processor.registers.SP.value,
+			af: restoredMachine.processor.registers.AF.value,
+			bc: restoredMachine.processor.registers.BC.value,
+			de: restoredMachine.processor.registers.DE.value,
+			hl: restoredMachine.processor.registers.HL.value,
+			ix: restoredMachine.processor.registers.IX.value,
+			iy: restoredMachine.processor.registers.IY.value,
+			borderColor: restoredMachine.borderColor,
+			memoryHash: hashMemory(of: restoredMachine)
+		)
+
+		XCTAssertEqual(restored, expected)
+		XCTAssertEqual(restoredMachine.remainingTapeBlocks, expectedBlocks)
+		let beforeStep = restoredMachine.ports.read(0xBFFE)
+		XCTAssertEqual(beforeStep & 0x01, 0x01)
+		_ = try restoredMachine.step(cycleBudget: 4)
+		let afterStep = restoredMachine.ports.read(0xBFFE)
+		XCTAssertEqual(afterStep & 0x01, 0x00)
+	}
+
+	func testSpectrum128SnapshotRestoresPagingStateAndLock() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum128k: Data(repeating: 0x00, count: 32 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
+		var memory = try XCTUnwrap(machine.memory as? ZXMemoryBus128)
+
+		memory.applyPaging(value: 0x03)
+		memory.write(0xC000, 0xAA)
+		memory.applyPaging(value: 0x04)
+		memory.write(0xC000, 0xBB)
+		memory.applyPaging(value: 0x23) // Select bank 3 and lock paging.
+		machine.memory = memory
+
+		let snapshot = machine.makeSnapshot()
+		machine.reset()
+
+		try machine.restore(snapshot: snapshot)
+		var restored = try XCTUnwrap(machine.memory as? ZXMemoryBus128)
+		XCTAssertEqual(restored.read(0xC000), 0xAA)
+
+		restored.applyPaging(value: 0x04) // Should have no effect while locked.
+		XCTAssertEqual(restored.read(0xC000), 0xAA)
+	}
+
+	func testSpectrumRestoreRejectsMismatchedModelSnapshot() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024),
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+
+		let source = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+		let snapshot = source.makeSnapshot()
+
+		let target = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		XCTAssertThrowsError(try target.restore(snapshot: snapshot)) { error in
+			guard case ZXError.invalidSnapshot = error else {
+				return XCTFail("Expected invalidSnapshot error, got \(error)")
+			}
+		}
+	}
+
 	func testSpectrum48BuiltInROMRunIsDeterministic() throws {
 		let first = try runDeterministicScenario(model: .spectrum48K, hostFrames: 120)
 		let second = try runDeterministicScenario(model: .spectrum48K, hostFrames: 120)

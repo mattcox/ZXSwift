@@ -103,3 +103,53 @@ extension ZXMemoryBus128: Resettable {
 		pagingLocked = false
 	}
 }
+
+extension ZXMemoryBus128 {
+	struct Snapshot: Sendable, Codable {
+		let ramBanks: [Data]
+		let selectedROM: Int
+		let selectedHighBank: Int
+		let shadowScreenBank: Int
+		let pagingLocked: Bool
+	}
+
+	func makeSnapshot() -> Snapshot {
+		Snapshot(
+			ramBanks: ramBanks,
+			selectedROM: selectedROM,
+			selectedHighBank: selectedHighBank,
+			shadowScreenBank: shadowScreenBank,
+			pagingLocked: pagingLocked
+		)
+	}
+
+	mutating func restore(snapshot: Snapshot) throws {
+		guard snapshot.ramBanks.count == ramBanks.count else {
+			throw ZXError.invalidSnapshot(
+				reason: "ZXMemoryBus128 RAM bank count mismatch. Expected \(ramBanks.count), got \(snapshot.ramBanks.count)."
+			)
+		}
+		for (index, bank) in snapshot.ramBanks.enumerated() {
+			guard bank.count == ramBanks[index].count else {
+				throw ZXError.invalidSnapshot(
+					reason: "ZXMemoryBus128 RAM bank \(index) size mismatch. Expected \(ramBanks[index].count) bytes, got \(bank.count)."
+				)
+			}
+		}
+		guard (0...1).contains(snapshot.selectedROM) else {
+			throw ZXError.invalidSnapshot(reason: "ZXMemoryBus128 selected ROM out of range: \(snapshot.selectedROM).")
+		}
+		guard (0..<ramBanks.count).contains(snapshot.selectedHighBank) else {
+			throw ZXError.invalidSnapshot(reason: "ZXMemoryBus128 selected high bank out of range: \(snapshot.selectedHighBank).")
+		}
+		guard (0..<ramBanks.count).contains(snapshot.shadowScreenBank) else {
+			throw ZXError.invalidSnapshot(reason: "ZXMemoryBus128 shadow screen bank out of range: \(snapshot.shadowScreenBank).")
+		}
+
+		ramBanks = snapshot.ramBanks
+		selectedROM = snapshot.selectedROM
+		selectedHighBank = snapshot.selectedHighBank
+		shadowScreenBank = snapshot.shadowScreenBank
+		pagingLocked = snapshot.pagingLocked
+	}
+}

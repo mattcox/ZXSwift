@@ -11,6 +11,7 @@ public enum ZXError: Error {
 	case romNotFound(Model)
 	case invalidROMSize(model: Model, expected: Int, actual: Int)
 	case invalidTapeImage(reason: String)
+	case invalidSnapshot(reason: String)
 }
 
 extension ZXError: Equatable {

@@ -26,6 +26,10 @@ extension Model: Sendable {
 
 }
 
+extension Model: Codable {
+
+}
+
 public extension Model {
 	init?(argument: String) {
 		switch argument.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
