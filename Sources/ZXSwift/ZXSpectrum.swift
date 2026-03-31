@@ -32,6 +32,8 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	private var frameCounter: UInt64 = 0
 	private var tapeDeck = ZXTapeDeck()
 	private var pendingInputEvents: [ZXInputEvent] = []
+	private var host60HzCycleAccumulator: Int = 0
+	private var host60HzCycleDebt: Int = 0
 
 	private static let fastTapeLoadTrapAddresses: Set<UInt16> = [0x0556, 0x0562]
 	private static let fastTapeSaveTrapAddress: UInt16 = 0x04C2
@@ -115,6 +117,26 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 
 	public func enqueueInput(_ event: ZXInputEvent) {
 		pendingInputEvents.append(event)
+	}
+
+	/// Returns the next cycle budget for a host-driven 60Hz update tick.
+	///
+	/// This preserves fractional cycles across calls so 60 ticks represent
+	/// exactly one second of emulated CPU time.
+	public func nextHostFrameCycleBudget60Hz() -> Int {
+		host60HzCycleAccumulator += model.cpuClockHz
+		let budget = host60HzCycleAccumulator / 60
+		host60HzCycleAccumulator %= 60
+		return budget
+	}
+
+	/// Steps the machine using the next host-driven 60Hz cycle budget.
+	public func stepHostFrame60Hz() throws -> MachineStepResult {
+		let idealBudget = nextHostFrameCycleBudget60Hz()
+		let requestedBudget = max(0, idealBudget - host60HzCycleDebt)
+		let result = try step(cycleBudget: requestedBudget)
+		host60HzCycleDebt += result.cyclesExecuted - idealBudget
+		return result
 	}
 
 	private func flushInputEvents() {
@@ -358,6 +380,8 @@ extension ZXSpectrum: Resettable {
 		cyclesUntilFrame = model.cyclesPerFrame
 		audioCycleAccumulator = 0
 		frameCounter = 0
+		host60HzCycleAccumulator = 0
+		host60HzCycleDebt = 0
 		tapeDeck.eject()
 		pendingInputEvents.removeAll(keepingCapacity: false)
 	}
@@ -381,6 +405,8 @@ public extension ZXSpectrum {
 		let cyclesUntilFrame: Int
 		let audioCycleAccumulator: Int
 		let frameCounter: UInt64
+		let host60HzCycleAccumulator: Int
+		let host60HzCycleDebt: Int
 		let tapeDeckSnapshot: ZXTapeDeck.Snapshot
 		let pendingInputEvents: [ZXInputEvent]
 	}
@@ -403,6 +429,8 @@ extension ZXSpectrum: SnapshotCodableMachine {
 			cyclesUntilFrame: cyclesUntilFrame,
 			audioCycleAccumulator: audioCycleAccumulator,
 			frameCounter: frameCounter,
+			host60HzCycleAccumulator: host60HzCycleAccumulator,
+			host60HzCycleDebt: host60HzCycleDebt,
 			tapeDeckSnapshot: tapeDeck.makeSnapshot(),
 			pendingInputEvents: pendingInputEvents
 		)
@@ -432,6 +460,8 @@ extension ZXSpectrum: SnapshotCodableMachine {
 		cyclesUntilFrame = snapshot.cyclesUntilFrame
 		audioCycleAccumulator = snapshot.audioCycleAccumulator
 		frameCounter = snapshot.frameCounter
+		host60HzCycleAccumulator = snapshot.host60HzCycleAccumulator
+		host60HzCycleDebt = snapshot.host60HzCycleDebt
 		try tapeDeck.restore(snapshot: snapshot.tapeDeckSnapshot)
 		pendingInputEvents = snapshot.pendingInputEvents
 	}

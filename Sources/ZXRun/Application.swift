@@ -278,7 +278,7 @@ struct ZXRun: AsyncParsableCommand {
 					applyAutoloadTapeKeyboard(atFrame: frame, machine: machine)
 				}
 
-				let result = try machine.step(cycleBudget: selectedModel.hostFrameCycleBudget60Hz)
+				let result = try machine.stepHostFrame60Hz()
 				totalCycles += result.cyclesExecuted
 				if shouldDumpArtifacts, let produced = machine.consumeFrameIfReady() {
 					latestFrame = produced

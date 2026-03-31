@@ -144,15 +144,48 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
 		])
 		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
-		let hostBudget = Model.spectrum48K.hostFrameCycleBudget60Hz
 
-		let first = try machine.step(cycleBudget: hostBudget)
+		let first = try machine.stepHostFrame60Hz()
 		XCTAssertFalse(first.frameReady)
 		XCTAssertNil(machine.consumeFrameIfReady())
 
-		let second = try machine.step(cycleBudget: hostBudget)
+		let second = try machine.stepHostFrame60Hz()
 		XCTAssertTrue(second.frameReady)
 		XCTAssertNotNil(machine.consumeFrameIfReady())
+	}
+
+	func testSpectrumHost60HzBudgetSequenceTracksOneSecondExactlyFor16K() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+
+		var sum = 0
+		var histogram: [Int: Int] = [:]
+		for _ in 0..<60 {
+			let budget = machine.nextHostFrameCycleBudget60Hz()
+			sum += budget
+			histogram[budget, default: 0] += 1
+		}
+
+		XCTAssertEqual(sum, Model.spectrum16K.cpuClockHz)
+		XCTAssertEqual(histogram[58_333], 40)
+		XCTAssertEqual(histogram[58_334], 20)
+	}
+
+	func testSpectrumHost60HzBudgetSequenceTracksOneSecondExactlyFor128K() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum128k: Data(repeating: 0x00, count: 32 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
+
+		var sum = 0
+		for _ in 0..<60 {
+			sum += machine.nextHostFrameCycleBudget60Hz()
+		}
+
+		XCTAssertEqual(sum, Model.spectrum128k.cpuClockHz)
+		XCTAssertEqual(machine.nextHostFrameCycleBudget60Hz(), 59_115)
 	}
 
 	func testSpectrumFrameMapsBitmapAndAttributes() throws {
@@ -514,6 +547,70 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertEqual(afterStep & 0x01, 0x00)
 	}
 
+	func testSpectrumSnapshotRoundTripRestoresHostClockPhase() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+
+		for _ in 0..<7 {
+			_ = machine.nextHostFrameCycleBudget60Hz()
+		}
+		let snapshot = machine.makeSnapshot()
+		let expectedNextBudget = machine.nextHostFrameCycleBudget60Hz()
+
+		let restored = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+		try restored.restore(snapshot: snapshot)
+
+		XCTAssertEqual(restored.nextHostFrameCycleBudget60Hz(), expectedNextBudget)
+	}
+
+	func testSpectrumHost60HzSteppingAccumulatesExactCpuSecondForNOPWorkload() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024),
+			.spectrum128k: Data(repeating: 0x00, count: 32 * 1024)
+		])
+
+		let machine16 = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+		var total16 = 0
+		for _ in 0..<60 {
+			let result = try machine16.stepHostFrame60Hz()
+			total16 += result.cyclesExecuted
+		}
+		XCTAssertEqual(total16, Model.spectrum16K.cpuClockHz)
+		XCTAssertEqual(machine16.totalCycles, UInt64(Model.spectrum16K.cpuClockHz))
+
+		let machine128 = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
+		var total128 = 0
+		for _ in 0..<60 {
+			let result = try machine128.stepHostFrame60Hz()
+			total128 += result.cyclesExecuted
+		}
+		XCTAssertEqual(total128, Model.spectrum128k.cpuClockHz)
+		XCTAssertEqual(machine128.totalCycles, UInt64(Model.spectrum128k.cpuClockHz))
+	}
+
+	func testSpectrumSnapshotRoundTripRestoresHostStepDebtState() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+
+		for _ in 0..<5 {
+			_ = try machine.stepHostFrame60Hz()
+		}
+		let snapshot = machine.makeSnapshot()
+
+		let restored = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+		try restored.restore(snapshot: snapshot)
+
+		for _ in 0..<20 {
+			let lhs = try machine.stepHostFrame60Hz()
+			let rhs = try restored.stepHostFrame60Hz()
+			XCTAssertEqual(lhs, rhs)
+		}
+	}
+
 	func testSpectrum128SnapshotRestoresPagingStateAndLock() throws {
 		let provider = StaticROMProvider(roms: [
 			.spectrum128k: Data(repeating: 0x00, count: 32 * 1024)
@@ -570,9 +667,8 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 	private func runDeterministicScenario(model: Model, hostFrames: Int) throws -> MachineCheckpoint {
 		let machine = try ZXSpectrum(model: model, romProvider: BundleROMProvider())
-		let budget = model.hostFrameCycleBudget60Hz
 		for _ in 0..<hostFrames {
-			_ = try machine.step(cycleBudget: budget)
+			_ = try machine.stepHostFrame60Hz()
 		}
 
 		return MachineCheckpoint(
