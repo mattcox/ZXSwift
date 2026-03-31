@@ -23,20 +23,24 @@ let package = Package(
 			targets: [
 				"ZXDisassemble"
 			]
+		),
+		.executable(
+			name: "ZXRun",
+			targets: [
+				"ZXRun"
+			]
 		)
 	],
 	dependencies: [
 		.package(
-			url: "https://github.com/mattcox/EmulatorKit",
-			branch: "main"
+			path: "../EmulatorKit"
 		),
 		.package(
 			url: "https://github.com/apple/swift-argument-parser",
 			from: Version(1, 4, 0)
 		),
 		.package(
-			url: "https://github.com/mattcox/Z80",
-			branch: "main"
+			path: "../Z80"
 		),
 		
 	],
@@ -56,6 +60,14 @@ let package = Package(
 			dependencies: [
 				.product(name: "ArgumentParser", package: "swift-argument-parser"),
 				"ZXSwift"
+			]
+		),
+		.executableTarget(
+			name: "ZXRun",
+			dependencies: [
+				.product(name: "ArgumentParser", package: "swift-argument-parser"),
+				"ZXSwift",
+				"Z80"
 			]
 		),
 		.testTarget(

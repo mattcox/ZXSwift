@@ -1,0 +1,464 @@
+//
+//  ZXSpectrumRuntimeTests.swift
+//  ZXSwiftTests
+//
+//  Created by Codex on 2026-03-30.
+//
+
+import Foundation
+import XCTest
+@testable import ZXSwift
+
+final class ZXSpectrumRuntimeTests: XCTestCase {
+	func testModelParsing() {
+		XCTAssertEqual(Model(argument: "16k"), .spectrum16K)
+		XCTAssertEqual(Model(argument: "48k"), .spectrum48K)
+		XCTAssertEqual(Model(argument: "128k"), .spectrum128k)
+		XCTAssertNil(Model(argument: "abc"))
+	}
+
+	func testZXMemoryBus16MapsRamWindow() throws {
+		var bus = try ZXMemoryBus16(rom: Data(repeating: 0, count: 16 * 1024))
+		bus.write(0x4000, 0xAA)
+		bus.write(0x7FFF, 0x55)
+
+		XCTAssertEqual(bus.read(0x4000), 0xAA)
+		XCTAssertEqual(bus.read(0x7FFF), 0x55)
+
+		bus.reset()
+		XCTAssertEqual(bus.read(0x4000), 0x00)
+		XCTAssertEqual(bus.read(0x7FFF), 0x00)
+	}
+
+	func testZXMemoryBus48MapsRamWindow() throws {
+		var bus = try ZXMemoryBus48(rom: Data(repeating: 0, count: 16 * 1024))
+		bus.write(0x4000, 0xAA)
+		bus.write(0xFFFF, 0x55)
+
+		XCTAssertEqual(bus.read(0x4000), 0xAA)
+		XCTAssertEqual(bus.read(0xFFFF), 0x55)
+
+		bus.reset()
+		XCTAssertEqual(bus.read(0x4000), 0x00)
+		XCTAssertEqual(bus.read(0xFFFF), 0x00)
+	}
+
+	func testZXMemoryBus128SupportsPaging() throws {
+		var rom = Data(repeating: 0x11, count: 16 * 1024)
+		rom.append(Data(repeating: 0x22, count: 16 * 1024))
+		var bus = try ZXMemoryBus128(rom: rom)
+
+		XCTAssertEqual(bus.read(0x0000), 0x11)
+		bus.applyPaging(value: 0x10)
+		XCTAssertEqual(bus.read(0x0000), 0x22)
+
+		bus.write(0xC000, 0xAA)
+		XCTAssertEqual(bus.read(0xC000), 0xAA)
+
+		bus.applyPaging(value: 0x03)
+		XCTAssertEqual(bus.read(0xC000), 0x00)
+		bus.write(0xC000, 0x55)
+		XCTAssertEqual(bus.read(0xC000), 0x55)
+
+		bus.applyPaging(value: 0x00)
+		XCTAssertEqual(bus.read(0xC000), 0xAA)
+	}
+
+	func testZXMemoryBus128ShadowScreenReadsFromSelectedBank() throws {
+		let rom = Data(repeating: 0x00, count: 32 * 1024)
+		var bus = try ZXMemoryBus128(rom: rom)
+
+		bus.applyPaging(value: 0x07)
+		bus.write(0xC000, 0x7A)
+		bus.applyPaging(value: 0x08)
+
+		XCTAssertEqual(bus.readDisplayByte(at: 0x4000), 0x7A)
+
+		bus.applyPaging(value: 0x00)
+		XCTAssertEqual(bus.readDisplayByte(at: 0x4000), 0x00)
+	}
+
+	func testSpectrumInitializesCorrectMemoryBusByModel() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024),
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024),
+			.spectrum128k: Data(repeating: 0x00, count: 32 * 1024)
+		])
+
+		let machine16 = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+		XCTAssertTrue(machine16.memory is ZXMemoryBus16)
+
+		let machine48 = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		XCTAssertTrue(machine48.memory is ZXMemoryBus48)
+
+		let machine128 = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
+		XCTAssertTrue(machine128.memory is ZXMemoryBus128)
+	}
+
+	func testSpectrumStepUsesCycleBudget() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+
+		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+		let result = try machine.step(cycleBudget: 4)
+
+		XCTAssertGreaterThanOrEqual(result.cyclesExecuted, 4)
+		XCTAssertEqual(machine.totalCycles, UInt64(result.cyclesExecuted))
+	}
+
+	func testSpectrum128StepUsesCycleBudget() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum128k: Data(repeating: 0x00, count: 32 * 1024)
+		])
+
+		let machine = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
+		let result = try machine.step(cycleBudget: 4)
+
+		XCTAssertGreaterThanOrEqual(result.cyclesExecuted, 4)
+		XCTAssertEqual(machine.totalCycles, UInt64(result.cyclesExecuted))
+	}
+
+	func testSpectrumProducesFrameAtFrameBoundary() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+
+		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+		XCTAssertNil(machine.consumeFrameIfReady())
+
+		let result = try machine.step(cycleBudget: Model.spectrum16K.cyclesPerFrame)
+
+		XCTAssertTrue(result.frameReady)
+		XCTAssertTrue(result.interruptRequested)
+
+		let frame = try XCTUnwrap(machine.consumeFrameIfReady())
+		XCTAssertEqual(frame.width, 320)
+		XCTAssertEqual(frame.height, 256)
+		XCTAssertEqual(frame.pixels.count, 320 * 256)
+		XCTAssertNil(machine.consumeFrameIfReady())
+	}
+
+	func testSpectrumFrameCadenceAccumulatesAcross60HzHostSlices() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		let hostBudget = Model.spectrum48K.hostFrameCycleBudget60Hz
+
+		let first = try machine.step(cycleBudget: hostBudget)
+		XCTAssertFalse(first.frameReady)
+		XCTAssertNil(machine.consumeFrameIfReady())
+
+		let second = try machine.step(cycleBudget: hostBudget)
+		XCTAssertTrue(second.frameReady)
+		XCTAssertNotNil(machine.consumeFrameIfReady())
+	}
+
+	func testSpectrumFrameMapsBitmapAndAttributes() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+
+		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+
+		// Pixel row 0, byte 0. Set left-most pixel to ink.
+		machine.memory.write(0x4000, 0x80)
+		// Bright white ink (7) on black paper (0).
+		machine.memory.write(0x5800, 0x47)
+
+		_ = try machine.step(cycleBudget: Model.spectrum16K.cyclesPerFrame)
+		let frame = try XCTUnwrap(machine.consumeFrameIfReady())
+		let firstActivePixel = (32 * frame.width) + 32
+		XCTAssertEqual(frame.pixels[firstActivePixel], 0xFFFFFFFF)
+		XCTAssertEqual(frame.pixels[firstActivePixel + 1], 0xFF000000)
+	}
+
+	func testZXIOBusKeyboardMatrixRead() {
+		var bus = ZXIOBus()
+		bus.setKey(.a, pressed: true)
+
+		// Read ULA keyboard port with row 1 selected (A9 low).
+		let value = bus.read(0xFDFE)
+		XCTAssertEqual(value & 0x01, 0x00)
+
+		bus.setKey(.a, pressed: false)
+		let released = bus.read(0xFDFE)
+		XCTAssertEqual(released & 0x01, 0x01)
+	}
+
+	func testZXIOBusBorderColorWrite() {
+		var bus = ZXIOBus()
+		bus.write(0x00FE, 0x05)
+		XCTAssertEqual(bus.borderColor, 0x05)
+	}
+
+	func testZXIOBusBeeperStateWrite() {
+		var bus = ZXIOBus()
+		bus.write(0x00FE, 0x10)
+		XCTAssertTrue(bus.beeperHigh)
+		bus.write(0x00FE, 0x00)
+		XCTAssertFalse(bus.beeperHigh)
+	}
+
+	func testSpectrumFrameUsesBorderColor() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+
+		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+		machine.ports.write(0x00FE, 0x02) // red border
+		_ = try machine.step(cycleBudget: Model.spectrum16K.cyclesPerFrame)
+		let frame = try XCTUnwrap(machine.consumeFrameIfReady())
+
+		XCTAssertEqual(frame.pixels[0], 0xFFC00000)
+	}
+
+	func testSpectrum128FrameReadsShadowScreenBank() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum128k: Data(repeating: 0x00, count: 32 * 1024)
+		])
+
+		let machine = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
+		var memory = try XCTUnwrap(machine.memory as? ZXMemoryBus128)
+		memory.applyPaging(value: 0x07)
+		memory.write(0xC000, 0x80)
+		memory.write(0xD800, 0x47)
+		memory.applyPaging(value: 0x08)
+		machine.memory = memory
+
+		_ = try machine.step(cycleBudget: Model.spectrum128k.cyclesPerFrame)
+		let frame = try XCTUnwrap(machine.consumeFrameIfReady())
+		let firstActivePixel = (32 * frame.width) + 32
+
+		XCTAssertEqual(frame.pixels[firstActivePixel], 0xFFFFFFFF)
+	}
+
+	func testZXIOBusKempstonRead() {
+		var bus = ZXIOBus()
+		bus.setKempstonState([.left, .fire])
+		XCTAssertEqual(bus.read(0x001F), ZXKempstonJoystickState.left.rawValue | ZXKempstonJoystickState.fire.rawValue)
+	}
+
+	func testZXKeyParsing() {
+		XCTAssertEqual(ZXKey(argument: "a"), .a)
+		XCTAssertEqual(ZXKey(argument: "caps-shift"), .capsShift)
+		XCTAssertEqual(ZXKey(argument: "9"), .num9)
+		XCTAssertNil(ZXKey(argument: "not-a-key"))
+	}
+
+	func testSpectrumProducesAudioSamplesForFrameBudget() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+
+		machine.ports.write(0x00FE, 0x10)
+		let result = try machine.step(cycleBudget: Model.spectrum16K.cyclesPerFrame)
+		let audio = try XCTUnwrap(machine.consumeAudioIfReady())
+
+		XCTAssertEqual(result.audioSamplesProduced, audio.samples.count)
+		XCTAssertEqual(audio.sampleRate, Model.spectrum16K.audioSampleRate)
+		XCTAssertEqual(audio.channels, 1)
+		XCTAssertFalse(audio.samples.isEmpty)
+		XCTAssertEqual(Set(audio.samples), [10_000])
+	}
+
+	func testSpectrumInputQueueAppliesAtStepBoundary() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+
+		let before = machine.ports.read(0xFDFE)
+		XCTAssertEqual(before & 0x01, 0x01)
+
+		machine.keyDown(.a)
+		let beforeStep = machine.ports.read(0xFDFE)
+		XCTAssertEqual(beforeStep & 0x01, 0x01)
+
+		_ = try machine.step(cycleBudget: 4)
+		let afterStep = machine.ports.read(0xFDFE)
+		XCTAssertEqual(afterStep & 0x01, 0x00)
+	}
+
+	func testTAPImageParsesBlocks() throws {
+		let firstPayload = Data([0x01, 0x02, 0x03])
+		let secondPayload = Data([0x10, 0x20])
+
+		let firstBlock = makeTapBlock(flag: 0x00, payload: firstPayload)
+		let secondBlock = makeTapBlock(flag: 0xFF, payload: secondPayload)
+		var tapeData = Data()
+		tapeData.append(firstBlock)
+		tapeData.append(secondBlock)
+		let image = try ZXTapeImage(data: tapeData)
+
+		XCTAssertEqual(image.blocks.count, 2)
+		XCTAssertEqual(image.blocks[0].flag, 0x00)
+		XCTAssertEqual(image.blocks[0].payload, firstPayload)
+		XCTAssertEqual(image.blocks[1].flag, 0xFF)
+		XCTAssertEqual(image.blocks[1].payload, secondPayload)
+	}
+
+	func testTAPImageRejectsTruncatedBlock() {
+		let invalid = Data([0x05, 0x00, 0xFF, 0x00])
+		XCTAssertThrowsError(try ZXTapeImage(data: invalid))
+	}
+
+	func testTAPImageEncodesBlocks() throws {
+		let blocks = [
+			ZXTapeBlock(flag: 0x00, payload: Data([0x10, 0x20]), checksum: 0x30),
+			ZXTapeBlock(flag: 0xFF, payload: Data([0xAA]), checksum: 0x55)
+		]
+		let image = ZXTapeImage(blocks: blocks)
+		let encoded = image.encodedTAPData()
+		let decoded = try ZXTapeImage(data: encoded)
+
+		XCTAssertEqual(decoded.blocks, blocks)
+	}
+
+	func testSpectrumFastTapeLoadTrapLoadsData() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+
+		let payload = Data([0xAA, 0xBB, 0xCC, 0xDD])
+		let tapeData = makeTapBlock(flag: 0xFF, payload: payload)
+		try machine.insertTape(data: tapeData)
+
+		machine.processor.installTrapContext(
+			.init(
+				programCounter: 0x0556,
+				stackPointer: 0x8000,
+				expectedFlag: 0xFF,
+				destinationAddress: 0x9000,
+				requestedLength: UInt16(payload.count),
+				carrySet: true
+			)
+		)
+		machine.memory.write(value: UInt16(0x1234), to: 0x8000)
+
+		let result = try machine.step(cycleBudget: 64)
+		let trapContext = machine.processor.makeTrapContext()
+
+		XCTAssertEqual(result.cyclesExecuted, 64)
+		XCTAssertEqual(machine.processor.registers.PC.value, 0x1234)
+		XCTAssertTrue(trapContext.carrySet)
+		XCTAssertEqual(trapContext.requestedLength, 0x0000)
+		XCTAssertEqual(machine.remainingTapeBlocks, 0)
+		for index in payload.indices {
+			XCTAssertEqual(machine.memory.read(0x9000 + UInt16(index)), payload[index])
+		}
+	}
+
+	func testSpectrumFastTapeSaveTrapCapturesDataBlock() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+
+		let payload = Data([0xDE, 0xAD, 0xBE, 0xEF])
+		for (offset, byte) in payload.enumerated() {
+			machine.memory.write(0xA000 + UInt16(offset), byte)
+		}
+
+		machine.processor.installTrapContext(
+			.init(
+				programCounter: 0x04C2,
+				stackPointer: 0x8100,
+				expectedFlag: 0xFF,
+				destinationAddress: 0xA000,
+				requestedLength: UInt16(payload.count),
+				carrySet: true
+			)
+		)
+		machine.memory.write(value: UInt16(0x2222), to: 0x8100)
+
+		let result = try machine.step(cycleBudget: 64)
+
+		XCTAssertEqual(result.cyclesExecuted, 64)
+		XCTAssertEqual(machine.processor.registers.PC.value, 0x2222)
+		XCTAssertEqual(machine.remainingTapeBlocks, 1)
+
+		let tape = try XCTUnwrap(machine.makeTapeImage())
+		XCTAssertEqual(tape.blocks.count, 1)
+		XCTAssertEqual(tape.blocks[0].flag, 0xFF)
+		XCTAssertEqual(tape.blocks[0].payload, payload)
+
+		let encoded = try XCTUnwrap(machine.makeTapeData())
+		let decoded = try ZXTapeImage(data: encoded)
+		XCTAssertEqual(decoded.blocks.first?.payload, payload)
+	}
+
+	func testSpectrum48BuiltInROMRunIsDeterministic() throws {
+		let first = try runDeterministicScenario(model: .spectrum48K, hostFrames: 120)
+		let second = try runDeterministicScenario(model: .spectrum48K, hostFrames: 120)
+		XCTAssertEqual(first, second)
+	}
+
+	func testSpectrum16BuiltInROMRunIsDeterministic() throws {
+		let first = try runDeterministicScenario(model: .spectrum16K, hostFrames: 120)
+		let second = try runDeterministicScenario(model: .spectrum16K, hostFrames: 120)
+		XCTAssertEqual(first, second)
+	}
+
+	private func runDeterministicScenario(model: Model, hostFrames: Int) throws -> MachineCheckpoint {
+		let machine = try ZXSpectrum(model: model, romProvider: BundleROMProvider())
+		let budget = model.hostFrameCycleBudget60Hz
+		for _ in 0..<hostFrames {
+			_ = try machine.step(cycleBudget: budget)
+		}
+
+		return MachineCheckpoint(
+			totalCycles: machine.totalCycles,
+			programCounter: machine.processor.registers.PC.value,
+			stackPointer: machine.processor.registers.SP.value,
+			af: machine.processor.registers.AF.value,
+			bc: machine.processor.registers.BC.value,
+			de: machine.processor.registers.DE.value,
+			hl: machine.processor.registers.HL.value,
+			ix: machine.processor.registers.IX.value,
+			iy: machine.processor.registers.IY.value,
+			borderColor: machine.borderColor,
+			memoryHash: hashMemory(of: machine)
+		)
+	}
+
+	private func hashMemory(of machine: ZXSpectrum) -> UInt64 {
+		var hash: UInt64 = 0xCBF29CE484222325
+		for address in UInt16.min...UInt16.max {
+			hash ^= UInt64(machine.memory.read(address))
+			hash &*= 0x00000100000001B3
+		}
+		return hash
+	}
+
+	private struct MachineCheckpoint: Equatable {
+		let totalCycles: UInt64
+		let programCounter: UInt16
+		let stackPointer: UInt16
+		let af: UInt16
+		let bc: UInt16
+		let de: UInt16
+		let hl: UInt16
+		let ix: UInt16
+		let iy: UInt16
+		let borderColor: UInt8
+		let memoryHash: UInt64
+	}
+
+	private func makeTapBlock(flag: UInt8, payload: Data) -> Data {
+		var bytes = Data([flag])
+		bytes.append(payload)
+		let checksum = bytes.reduce(UInt8(0), ^)
+		bytes.append(checksum)
+
+		var encoded = Data()
+		let length = UInt16(bytes.count)
+		encoded.append(UInt8(length & 0xFF))
+		encoded.append(UInt8((length >> 8) & 0xFF))
+		encoded.append(bytes)
+		return encoded
+	}
+}

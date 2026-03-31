@@ -10,22 +10,355 @@ import EmulatorKit
 import Foundation
 import Z80
 
-public class ZXSpectrum: Z80CompatibleVirtualMachine {
-	public var processor: Z80
+public enum ZXInputEvent: Sendable, Equatable {
+	case keyDown(ZXKey)
+	case keyUp(ZXKey)
+	case clearAllKeys
+	case setKempston(ZXKempstonJoystickState)
+}
+
+public final class ZXSpectrum: Z80CompatibleVirtualMachine {
+	public let model: Model
+	public let processor: Z80
 	public var memory: any Z80CompatibleMemoryBus
 	public var ports: any Z80CompatibleIOBus
-	
-	init(model: Model) throws {
-		self.processor = Z80()
-		self.memory = try ZXMemoryBus16()
+
+	public private(set) var totalCycles: UInt64 = 0
+
+	private var pendingFrame: FrameBuffer<UInt32>?
+	private var pendingAudio: AudioBuffer<Int16>?
+	private var cyclesUntilFrame: Int
+	private var audioCycleAccumulator: Int = 0
+	private var frameCounter: UInt64 = 0
+	private var tapeDeck = ZXTapeDeck()
+	private var pendingInputEvents: [ZXInputEvent] = []
+
+	private static let fastTapeLoadTrapAddresses: Set<UInt16> = [0x0556, 0x0562]
+	private static let fastTapeSaveTrapAddress: UInt16 = 0x04C2
+	private static let fastTapeLoadTrapCycles = 64
+
+	public init(model: Model, romProvider: any ROMProvider = BundleROMProvider()) throws {
+		self.model = model
+		self.processor = Z80(clockRate: Measurement(value: Double(model.cpuClockHz), unit: .hertz))
 		self.ports = ZXIOBus()
+		self.cyclesUntilFrame = model.cyclesPerFrame
+
+		let rom = try romProvider.romData(for: model)
+		switch model {
+			case .spectrum16K:
+				self.memory = try ZXMemoryBus16(rom: rom)
+			case .spectrum48K:
+				self.memory = try ZXMemoryBus48(rom: rom)
+			case .spectrum128k:
+				self.memory = try ZXMemoryBus128(rom: rom)
+		}
+	}
+
+	public func consumeFrameIfReady() -> FrameBuffer<UInt32>? {
+		defer {
+			pendingFrame = nil
+		}
+		return pendingFrame
+	}
+
+	public func consumeAudioIfReady() -> AudioBuffer<Int16>? {
+		defer {
+			pendingAudio = nil
+		}
+		return pendingAudio
+	}
+
+	public var borderColor: UInt8 {
+		(ports as? ZXIOBus)?.borderColor ?? 0
+	}
+
+	public var remainingTapeBlocks: Int {
+		tapeDeck.remainingBlocks
+	}
+
+	public func insertTape(data: Data) throws {
+		let tape = try ZXTapeImage(data: data)
+		tapeDeck.insert(tape)
+	}
+
+	public func insertTape(_ tape: ZXTapeImage) {
+		tapeDeck.insert(tape)
+	}
+
+	public func ejectTape() {
+		tapeDeck.eject()
+	}
+
+	public func makeTapeImage() -> ZXTapeImage? {
+		tapeDeck.makeTapeImage()
+	}
+
+	public func makeTapeData() -> Data? {
+		tapeDeck.makeTapeImage()?.encodedTAPData()
+	}
+
+	public func keyDown(_ key: ZXKey) {
+		enqueueInput(.keyDown(key))
+	}
+
+	public func keyUp(_ key: ZXKey) {
+		enqueueInput(.keyUp(key))
+	}
+
+	public func clearAllKeys() {
+		enqueueInput(.clearAllKeys)
+	}
+
+	public func setKempstonState(_ state: ZXKempstonJoystickState) {
+		enqueueInput(.setKempston(state))
+	}
+
+	public func enqueueInput(_ event: ZXInputEvent) {
+		pendingInputEvents.append(event)
+	}
+
+	private func flushInputEvents() {
+		guard !pendingInputEvents.isEmpty else {
+			return
+		}
+
+		let events = pendingInputEvents
+		pendingInputEvents.removeAll(keepingCapacity: true)
+		mutateIOBus { bus in
+			for event in events {
+				switch event {
+					case .keyDown(let key):
+						bus.setKey(key, pressed: true)
+					case .keyUp(let key):
+						bus.setKey(key, pressed: false)
+					case .clearAllKeys:
+						bus.clearAllKeys()
+					case .setKempston(let state):
+						bus.setKempstonState(state)
+				}
+			}
+		}
+	}
+
+	private func mutateIOBus(_ mutate: (inout ZXIOBus) -> Void) {
+		guard var io = ports as? ZXIOBus else {
+			return
+		}
+
+		mutate(&io)
+		ports = io
+	}
+}
+
+extension ZXSpectrum: ClockedMachine {
+	public func step(cycleBudget: Int) throws -> MachineStepResult {
+		precondition(cycleBudget >= 0, "cycleBudget must be positive")
+
+		guard cycleBudget > 0 else {
+			return MachineStepResult(cyclesExecuted: 0)
+		}
+
+		flushInputEvents()
+
+		var cyclesExecuted = 0
+		var interruptRequested = false
+		var generatedAudioSamples: [Int16] = []
+		generatedAudioSamples.reserveCapacity((cycleBudget * model.audioSampleRate / model.cpuClockHz) + 2)
+		while cyclesExecuted < cycleBudget {
+			if executeFastTapeSaveTrapIfNeeded() {
+				let trapCycles = Self.fastTapeLoadTrapCycles
+				cyclesExecuted += trapCycles
+				totalCycles += UInt64(trapCycles)
+				appendAudioSamples(forCycles: trapCycles, into: &generatedAudioSamples)
+				if advanceVideoClock(by: trapCycles) {
+					interruptRequested = true
+				}
+				continue
+			}
+
+			if executeFastTapeLoadTrapIfNeeded() {
+				let trapCycles = Self.fastTapeLoadTrapCycles
+				cyclesExecuted += trapCycles
+				totalCycles += UInt64(trapCycles)
+				appendAudioSamples(forCycles: trapCycles, into: &generatedAudioSamples)
+				if advanceVideoClock(by: trapCycles) {
+					interruptRequested = true
+				}
+				continue
+			}
+
+			let cycles = try processor.step(using: self)
+			cyclesExecuted += cycles
+			totalCycles += UInt64(cycles)
+			appendAudioSamples(forCycles: cycles, into: &generatedAudioSamples)
+			applyPending128PagingIfNeeded()
+			if advanceVideoClock(by: cycles) {
+				interruptRequested = true
+			}
+		}
+
+		var audioSamplesProduced = 0
+		if pendingAudio == nil && !generatedAudioSamples.isEmpty {
+			audioSamplesProduced = generatedAudioSamples.count
+			pendingAudio = AudioBuffer(
+				sampleRate: model.audioSampleRate,
+				channels: 1,
+				samples: generatedAudioSamples,
+				timestampCycles: totalCycles
+			)
+		}
+
+		return MachineStepResult(
+			cyclesExecuted: cyclesExecuted,
+			interruptRequested: interruptRequested,
+			frameReady: pendingFrame != nil,
+			audioSamplesProduced: audioSamplesProduced
+		)
+	}
+
+	private func advanceVideoClock(by cycles: Int) -> Bool {
+		cyclesUntilFrame -= cycles
+		var producedFrame = false
+
+		while cyclesUntilFrame <= 0 {
+			frameCounter &+= 1
+			if pendingFrame == nil {
+				pendingFrame = ZXVideoRenderer.render(
+					memory: memory,
+					frameIndex: frameCounter,
+					timestampCycles: totalCycles,
+					borderColor: borderColor
+				)
+			}
+			processor.requestMaskableInterrupt()
+			cyclesUntilFrame += model.cyclesPerFrame
+			producedFrame = true
+		}
+
+		return producedFrame
+	}
+
+	private func appendAudioSamples(forCycles cycles: Int, into samples: inout [Int16]) {
+		audioCycleAccumulator += cycles * model.audioSampleRate
+		let sampleCount = audioCycleAccumulator / model.cpuClockHz
+		audioCycleAccumulator %= model.cpuClockHz
+		guard sampleCount > 0 else {
+			return
+		}
+
+		let sample = ((ports as? ZXIOBus)?.beeperHigh ?? false) ? Int16(10_000) : Int16(-10_000)
+		samples.append(contentsOf: repeatElement(sample, count: sampleCount))
+	}
+
+	private func executeFastTapeLoadTrapIfNeeded() -> Bool {
+		guard tapeDeck.remainingBlocks > 0 else {
+			return false
+		}
+
+		let trapContext = processor.makeTrapContext()
+		let programCounter = trapContext.programCounter
+		guard Self.fastTapeLoadTrapAddresses.contains(programCounter) else {
+			return false
+		}
+
+		guard let block = tapeDeck.consumeNextBlock() else {
+			return false
+		}
+
+		let expectedFlag = trapContext.expectedFlag
+		let requestedLength = Int(trapContext.requestedLength)
+		let shouldLoadData = trapContext.carrySet
+
+		let consumedBytes = min(requestedLength, block.payload.count)
+		var success = block.isChecksumValid && block.flag == expectedFlag && block.payload.count >= requestedLength
+
+		if success {
+			if shouldLoadData {
+				for index in 0..<consumedBytes {
+					let address = trapContext.destinationAddress &+ UInt16(index)
+					memory.write(address, block.payload[block.payload.startIndex + index])
+				}
+			}
+			else {
+				for index in 0..<consumedBytes {
+					let address = trapContext.destinationAddress &+ UInt16(index)
+					if memory.read(address) != block.payload[block.payload.startIndex + index] {
+						success = false
+						break
+					}
+				}
+			}
+		}
+
+		completeFastTapeLoad(success: success, bytesTransferred: consumedBytes, stackPointer: trapContext.stackPointer)
+		return true
+	}
+
+	private func executeFastTapeSaveTrapIfNeeded() -> Bool {
+		let trapContext = processor.makeTrapContext()
+		guard trapContext.programCounter == Self.fastTapeSaveTrapAddress else {
+			return false
+		}
+
+		let byteCount = Int(trapContext.requestedLength)
+		var payload = Data()
+		payload.reserveCapacity(byteCount)
+		for index in 0..<byteCount {
+			let address = trapContext.destinationAddress &+ UInt16(index)
+			payload.append(memory.read(address))
+		}
+
+		tapeDeck.append(flag: trapContext.expectedFlag, payload: payload)
+		completeFastTapeLoad(success: true, bytesTransferred: byteCount, stackPointer: trapContext.stackPointer)
+		return true
+	}
+
+	private func completeFastTapeLoad(success: Bool, bytesTransferred: Int, stackPointer: UInt16) {
+		let returnAddress: UInt16 = memory.read(valueOfType: UInt16.self, from: stackPointer)
+		processor.applyFastTapeLoadTrapResult(
+			success: success,
+			bytesTransferred: UInt16(clamping: bytesTransferred),
+			returnAddress: returnAddress
+		)
+	}
+
+	private func applyPending128PagingIfNeeded() {
+		guard model == .spectrum128k else {
+			return
+		}
+
+		guard var io = ports as? ZXIOBus else {
+			return
+		}
+
+		guard let pageValue = io.consumePending128PagingValue() else {
+			ports = io
+			return
+		}
+
+		guard var memory128 = memory as? ZXMemoryBus128 else {
+			ports = io
+			return
+		}
+
+		memory128.applyPaging(value: pageValue)
+		memory = memory128
+		ports = io
 	}
 }
 
 extension ZXSpectrum: Resettable {
 	public func reset() {
-//		processor.reset()
+		processor.reset()
 		memory.reset()
 		ports.reset()
+		totalCycles = 0
+		pendingFrame = nil
+		pendingAudio = nil
+		cyclesUntilFrame = model.cyclesPerFrame
+		audioCycleAccumulator = 0
+		frameCounter = 0
+		tapeDeck.eject()
+		pendingInputEvents.removeAll(keepingCapacity: false)
 	}
 }

@@ -8,5 +8,15 @@
 
 public enum ZXError: Error {
 	case failed
-	case romNotFound
+	case romNotFound(Model)
+	case invalidROMSize(model: Model, expected: Int, actual: Int)
+	case invalidTapeImage(reason: String)
+}
+
+extension ZXError: Equatable {
+
+}
+
+extension ZXError: Sendable {
+
 }

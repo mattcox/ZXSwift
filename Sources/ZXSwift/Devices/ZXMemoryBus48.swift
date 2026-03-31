@@ -17,12 +17,10 @@ struct ZXMemoryBus48: Z80CompatibleMemoryBus {
 	private let rom: Data
 	private var ram: Data
 	
-	init() throws {
-		guard let url = Bundle.module.url(forResource: "ZXSpectrum48", withExtension: "rom") else {
-			throw ZXError.romNotFound
+	init(rom: Data) throws {
+		guard rom.count == (16 * 1024) else {
+			throw ZXError.invalidROMSize(model: .spectrum48K, expected: 16 * 1024, actual: rom.count)
 		}
-		let rom = try Data(contentsOf: url)
-		precondition(rom.count == (16 * 1024), "The ROM is an unexpected size")
 	
 		self.rom = rom
 		self.ram = Data(repeating: 0x00, count: 48 * 1024)
@@ -30,13 +28,11 @@ struct ZXMemoryBus48: Z80CompatibleMemoryBus {
 	
 	mutating func write(_ address: UInt16, _ value: UInt8) {
 		if address >= 0x0000 && address <= 0x3FFF {
-			preconditionFailure("Attempting write to read only memory")
+			// ROM is read-only; writes are ignored on real hardware.
+			return
 		}
 		else if address >= 0x4000 && address <= 0xFFFF {
-			ram[Int(address)] = value
-		}
-		else {
-			preconditionFailure("Out of bounds memory access")
+			ram[Int(address - 0x4000)] = value
 		}
 	}
 	
@@ -45,15 +41,15 @@ struct ZXMemoryBus48: Z80CompatibleMemoryBus {
 			return rom[Int(address)]
 		}
 		else if address >= 0x4000 && address <= 0xFFFF {
-			return ram[Int(address)]
+			return ram[Int(address - 0x4000)]
 		}
 		
-		preconditionFailure("Out of bounds memory access")
+		return 0xFF
 	}
 }
 
 extension ZXMemoryBus48: Resettable {
 	mutating func reset() {
-		ram.removeAll(keepingCapacity: true)
+		ram = Data(repeating: 0x00, count: ram.count)
 	}
 }
