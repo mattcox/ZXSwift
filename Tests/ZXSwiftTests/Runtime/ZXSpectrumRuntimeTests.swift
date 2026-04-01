@@ -397,6 +397,27 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertEqual(decoded.blocks, blocks)
 	}
 
+	func testSpectrumTapeSignalTogglesEarBitWhileTapeInserted() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+
+		let tapeData = makeTapBlock(flag: 0x00, payload: Data(repeating: 0x00, count: 17))
+		try machine.insertTape(data: tapeData)
+
+		var observedEarStates = Set<UInt8>()
+		for _ in 0..<512 {
+			_ = try machine.step(cycleBudget: 64)
+			observedEarStates.insert(machine.ports.read(0x00FE) & 0x40)
+			if observedEarStates.count > 1 {
+				break
+			}
+		}
+
+		XCTAssertEqual(observedEarStates, [0x00, 0x40])
+	}
+
 	func testSpectrumFastTapeLoadTrapLoadsData() throws {
 		let provider = StaticROMProvider(roms: [
 			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
@@ -421,14 +442,53 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 		let result = try machine.step(cycleBudget: 64)
 		let trapContext = machine.processor.makeTrapContext()
+		let tapeDiag = machine.tapeDiagnostics
 
 		XCTAssertEqual(result.cyclesExecuted, 64)
 		XCTAssertEqual(machine.processor.registers.PC.value, 0x1234)
 		XCTAssertTrue(trapContext.carrySet)
 		XCTAssertEqual(trapContext.requestedLength, 0x0000)
 		XCTAssertEqual(machine.remainingTapeBlocks, 0)
+		XCTAssertEqual(tapeDiag.fastLoadTrapHits, 1)
+		XCTAssertEqual(tapeDiag.fastLoadTrapConsumedBlocks, 1)
+		XCTAssertEqual(tapeDiag.fastLoadTrapSuccessfulBlocks, 1)
+		XCTAssertEqual(tapeDiag.fastSaveTrapHits, 0)
+		XCTAssertEqual(tapeDiag.lastTrapProgramCounter, 0x0556)
+		XCTAssertEqual(tapeDiag.lastTransferredBytes, UInt16(payload.count))
 		for index in payload.indices {
 			XCTAssertEqual(machine.memory.read(0x9000 + UInt16(index)), payload[index])
+		}
+	}
+
+	func testSpectrumFastTapeLoadTrapSupportsROMLoadCallSite() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+
+		let payload = Data([0x11, 0x22, 0x33, 0x44])
+		let tapeData = makeTapBlock(flag: 0xFF, payload: payload)
+		try machine.insertTape(data: tapeData)
+
+		machine.processor.installTrapContext(
+			.init(
+				programCounter: 0x0802,
+				stackPointer: 0x9000,
+				expectedFlag: 0xFF,
+				destinationAddress: 0xA000,
+				requestedLength: UInt16(payload.count),
+				carrySet: true
+			)
+		)
+
+		let result = try machine.step(cycleBudget: 64)
+
+		XCTAssertEqual(result.cyclesExecuted, 64)
+		XCTAssertEqual(machine.processor.registers.PC.value, 0x0805)
+		XCTAssertEqual(machine.processor.registers.SP.value, 0x9000)
+		XCTAssertEqual(machine.remainingTapeBlocks, 0)
+		for index in payload.indices {
+			XCTAssertEqual(machine.memory.read(0xA000 + UInt16(index)), payload[index])
 		}
 	}
 
@@ -456,10 +516,15 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		machine.memory.write(value: UInt16(0x2222), to: 0x8100)
 
 		let result = try machine.step(cycleBudget: 64)
+		let tapeDiag = machine.tapeDiagnostics
 
 		XCTAssertEqual(result.cyclesExecuted, 64)
 		XCTAssertEqual(machine.processor.registers.PC.value, 0x2222)
 		XCTAssertEqual(machine.remainingTapeBlocks, 1)
+		XCTAssertEqual(tapeDiag.fastLoadTrapHits, 0)
+		XCTAssertEqual(tapeDiag.fastSaveTrapHits, 1)
+		XCTAssertEqual(tapeDiag.lastTrapProgramCounter, 0x04C2)
+		XCTAssertEqual(tapeDiag.lastTransferredBytes, UInt16(payload.count))
 
 		let tape = try XCTUnwrap(machine.makeTapeImage())
 		XCTAssertEqual(tape.blocks.count, 1)
@@ -712,6 +777,34 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertEqual(first, second)
 	}
 
+	func testSpectrumROMKeyboardLoadCommandTriggersTapeTrap() throws {
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: BundleROMProvider())
+		let tapeData = makeTapBlock(flag: 0x00, payload: Data(repeating: 0x00, count: 17))
+			+ makeTapBlock(flag: 0xFF, payload: Data([0x00]))
+		try machine.insertTape(data: tapeData)
+
+		try stepHostFrames(500, machine: machine)
+		try pressKey(.j, holdFrames: 12, releaseFrames: 180, machine: machine)
+		try pressKey(.space, holdFrames: 12, releaseFrames: 180, machine: machine)
+		try pressChord([.symbolShift, .p], holdFrames: 24, releaseFrames: 180, machine: machine)
+		try pressChord([.symbolShift, .p], holdFrames: 24, releaseFrames: 180, machine: machine)
+
+		XCTAssertEqual(machine.memory.read(0x5CCB), 0x80)
+		XCTAssertEqual(machine.memory.read(0x5CCC), 0xEF)
+		XCTAssertEqual(machine.memory.read(0x5CCD), 0x20)
+		XCTAssertEqual(machine.memory.read(0x5CCE), 0x22)
+		XCTAssertEqual(machine.memory.read(0x5CCF), 0x22)
+		XCTAssertEqual(machine.memory.read(0x5CD0), 0x0D)
+
+		machine.keyDown(.enter)
+		try stepHostFrames(2, machine: machine)
+		machine.keyUp(.enter)
+		try stepHostFrames(900, machine: machine)
+
+		XCTAssertGreaterThan(machine.tapeDiagnostics.fastLoadTrapHits, 0)
+		XCTAssertLessThan(machine.remainingTapeBlocks, 2)
+	}
+
 	private func runDeterministicScenario(model: Model, hostFrames: Int) throws -> MachineCheckpoint {
 		let machine = try ZXSpectrum(model: model, romProvider: BundleROMProvider())
 		for _ in 0..<hostFrames {
@@ -731,6 +824,30 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			borderColor: machine.borderColor,
 			memoryHash: hashMemory(of: machine)
 		)
+	}
+
+	private func stepHostFrames(_ count: Int, machine: ZXSpectrum) throws {
+		for _ in 0..<count {
+			_ = try machine.stepHostFrame60Hz()
+		}
+	}
+
+	private func pressKey(_ key: ZXKey, holdFrames: Int, releaseFrames: Int, machine: ZXSpectrum) throws {
+		machine.keyDown(key)
+		try stepHostFrames(holdFrames, machine: machine)
+		machine.keyUp(key)
+		try stepHostFrames(releaseFrames, machine: machine)
+	}
+
+	private func pressChord(_ keys: [ZXKey], holdFrames: Int, releaseFrames: Int, machine: ZXSpectrum) throws {
+		for key in keys {
+			machine.keyDown(key)
+		}
+		try stepHostFrames(holdFrames, machine: machine)
+		for key in keys.reversed() {
+			machine.keyUp(key)
+		}
+		try stepHostFrames(releaseFrames, machine: machine)
 	}
 
 	private func hashMemory(of machine: ZXSpectrum) -> UInt64 {

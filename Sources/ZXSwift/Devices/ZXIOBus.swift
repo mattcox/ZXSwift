@@ -259,6 +259,10 @@ struct ZXIOBus: Z80CompatibleIOBus {
 		kempstonState = state.rawValue & 0x1F
 	}
 
+	mutating func setEarInputHigh(_ high: Bool) {
+		earInputHigh = high
+	}
+
 	mutating func consumePending128PagingValue() -> UInt8? {
 		defer {
 			pending128PagingValue = nil

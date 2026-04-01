@@ -119,6 +119,13 @@ struct ZXTapeDeck {
 		max(0, blocks.count - index)
 	}
 
+	var currentBlock: ZXTapeBlock? {
+		guard index < blocks.count else {
+			return nil
+		}
+		return blocks[index]
+	}
+
 	mutating func insert(_ tape: ZXTapeImage) {
 		blocks = tape.blocks
 		index = 0

@@ -37,6 +37,9 @@ struct ZXRun: AsyncParsableCommand {
 	@Option(name: .long, help: "Optional address to jump to after --quick-load-tape (hex 0xNNNN or decimal)")
 	var quickLoadJump: String?
 
+	@ArgumentParser.Flag(name: .long, help: "After quick-load, set PC to an inferred tape loader entry address")
+	var quickLoadStartLoader: Bool = false
+
 	@Option(name: .shortAndLong, help: "Run for an explicit number of cycles")
 	var cycles: Int?
 
@@ -262,6 +265,7 @@ struct ZXRun: AsyncParsableCommand {
 		let initialTapeBlocks = machine.remainingTapeBlocks
 		var autoLoadFallbackApplied = false
 		var autoLoadSequencer = AutoLoadKeyboardSequencer()
+		var loaderStartReached = false
 
 		print("ZXRun interactive mode")
 		print("Model: \(selectedModel.displayName)")
@@ -317,11 +321,18 @@ struct ZXRun: AsyncParsableCommand {
 								frameCounter: &hostFrameCounter,
 								initialTapeBlocks: initialTapeBlocks,
 								autoLoadFallbackApplied: &autoLoadFallbackApplied,
-								autoLoadSequencer: &autoLoadSequencer
+								autoLoadSequencer: &autoLoadSequencer,
+								loaderStartReached: &loaderStartReached
 							)
 							cycleSum += result.cyclesExecuted
+							if loaderStartReached {
+								break
+							}
 						}
 						print("Ran \(count) host frame(s), +\(cycleSum) cycles (total \(machine.totalCycles)).")
+						if loaderStartReached {
+							print("Auto-load: reached inferred loader entry; frame stepping stopped early.")
+						}
 
 					case "stepc", "cycles", "runc":
 						guard tokens.count >= 2 else {
@@ -388,8 +399,12 @@ struct ZXRun: AsyncParsableCommand {
 								frameCounter: &hostFrameCounter,
 								initialTapeBlocks: initialTapeBlocks,
 								autoLoadFallbackApplied: &autoLoadFallbackApplied,
-								autoLoadSequencer: &autoLoadSequencer
+								autoLoadSequencer: &autoLoadSequencer,
+								loaderStartReached: &loaderStartReached
 							)
+							if loaderStartReached {
+								break
+							}
 						}
 						machine.keyUp(key)
 						_ = try stepInteractiveHostFrame(
@@ -397,7 +412,8 @@ struct ZXRun: AsyncParsableCommand {
 							frameCounter: &hostFrameCounter,
 							initialTapeBlocks: initialTapeBlocks,
 							autoLoadFallbackApplied: &autoLoadFallbackApplied,
-							autoLoadSequencer: &autoLoadSequencer
+							autoLoadSequencer: &autoLoadSequencer,
+							loaderStartReached: &loaderStartReached
 						)
 						print("Tapped key \(tokens[1]) for \(heldFrames) host frame(s).")
 
@@ -436,7 +452,8 @@ struct ZXRun: AsyncParsableCommand {
 									frameCounter: &hostFrameCounter,
 									initialTapeBlocks: initialTapeBlocks,
 									autoLoadFallbackApplied: &autoLoadFallbackApplied,
-									autoLoadSequencer: &autoLoadSequencer
+									autoLoadSequencer: &autoLoadSequencer,
+									loaderStartReached: &loaderStartReached
 								)
 								frame = machine.consumeFrameIfReady()
 							}
@@ -529,6 +546,7 @@ struct ZXRun: AsyncParsableCommand {
 		let initialTapeBlocks = machine.remainingTapeBlocks
 		var autoLoadFallbackApplied = false
 		var autoLoadSequencer = AutoLoadKeyboardSequencer()
+		var loaderStartReached = false
 		if let cycles {
 			if trace {
 				while totalCycles < cycles {
@@ -584,13 +602,17 @@ struct ZXRun: AsyncParsableCommand {
 					print("frame \(frame): +\(result.cyclesExecuted) cycles (total \(totalCycles))")
 				}
 
-				try applyAutoLoadQuickFallbackIfNeeded(
+				loaderStartReached = try applyAutoLoadQuickFallbackIfNeeded(
 					machine: machine,
 					currentFrame: frame,
 					initialTapeBlocks: initialTapeBlocks,
 					autoLoadFallbackApplied: &autoLoadFallbackApplied,
 					autoLoadCompletionFrame: autoLoadSequencer.completionFrame
 				)
+				if loaderStartReached {
+					print("Auto-load: reached inferred loader entry; frame run stopped early.")
+					break
+				}
 			}
 		}
 
@@ -820,14 +842,15 @@ struct ZXRun: AsyncParsableCommand {
 		frameCounter: inout Int,
 		initialTapeBlocks: Int,
 		autoLoadFallbackApplied: inout Bool,
-		autoLoadSequencer: inout AutoLoadKeyboardSequencer
+		autoLoadSequencer: inout AutoLoadKeyboardSequencer,
+		loaderStartReached: inout Bool
 	) throws -> MachineStepResult {
 		frameCounter += 1
 		if autoLoadTape {
 			autoLoadSequencer.applyIfReady(frame: frameCounter, machine: machine)
 		}
 		let result = try machine.stepHostFrame60Hz()
-		try applyAutoLoadQuickFallbackIfNeeded(
+		loaderStartReached = try applyAutoLoadQuickFallbackIfNeeded(
 			machine: machine,
 			currentFrame: frameCounter,
 			initialTapeBlocks: initialTapeBlocks,
@@ -865,6 +888,18 @@ struct ZXRun: AsyncParsableCommand {
 		)
 		print("cycles:\(machine.totalCycles)  border:\(machine.borderColor)  tapeBlocks:\(machine.remainingTapeBlocks)")
 		print("IM:\(iMode) IFF1:\(iff1) IFF2:\(iff2) halted:\(halted)")
+		let tape = machine.tapeDiagnostics
+		print(
+			String(
+				format: "tapeDiag: loadHits:%llu loadConsumed:%llu loadOK:%llu saveHits:%llu lastPC:%@ lastBytes:%u",
+				tape.fastLoadTrapHits,
+				tape.fastLoadTrapConsumedBlocks,
+				tape.fastLoadTrapSuccessfulBlocks,
+				tape.fastSaveTrapHits,
+				tape.lastTrapProgramCounter.map { String(format: "%04X", $0) } ?? "----",
+				tape.lastTransferredBytes
+			)
+		)
 	}
 
 	private func tokenizeCommand(_ line: String) -> [String] {
@@ -975,11 +1010,42 @@ struct ZXRun: AsyncParsableCommand {
 		if let line = report.lastAutostartLine {
 			print("Quick-load: last autostart line \(line).")
 		}
+		_ = try applyQuickLoadStartAddressIfRequested(report: report, machine: machine, contextLabel: "Quick-load")
+	}
+
+	private func applyQuickLoadStartAddressIfRequested(
+		report: QuickLoadReport,
+		machine: ZXSpectrum,
+		contextLabel: String,
+		forceInferredLoaderStartWhenNoExplicitJump: Bool = false
+	) throws -> Bool {
 		if let quickLoadJump {
 			let address = try parseAddress(quickLoadJump, label: "--quick-load-jump")
 			setProgramCounter(address, machine: machine)
-			print(String(format: "Quick-load: set PC to %04X.", address))
+			print(String(format: "\(contextLabel): set PC to %04X (--quick-load-jump).", address))
+			return true
 		}
+
+		guard quickLoadStartLoader || forceInferredLoaderStartWhenNoExplicitJump else {
+			return false
+		}
+
+		guard let inferred = inferLoaderEntryAddress(from: report) else {
+			print("\(contextLabel): no code block start address available for loader entry.")
+			return false
+		}
+
+		setProgramCounter(inferred, machine: machine)
+		print(String(format: "\(contextLabel): set PC to inferred loader entry %04X.", inferred))
+		return true
+	}
+
+	private func inferLoaderEntryAddress(from report: QuickLoadReport) -> UInt16? {
+		let ramStarts = report.loadedCodeStartAddresses.filter { $0 >= 0x4000 && $0 < 0xC000 }
+		if let lowestRAM = ramStarts.sorted().first {
+			return lowestRAM
+		}
+		return report.loadedCodeStartAddresses.sorted().first
 	}
 
 	private func quickLoadTapeIntoMachine(_ machine: ZXSpectrum) throws -> QuickLoadReport {
@@ -1142,44 +1208,74 @@ struct ZXRun: AsyncParsableCommand {
 		initialTapeBlocks: Int,
 		autoLoadFallbackApplied: inout Bool,
 		autoLoadCompletionFrame: Int?
-	) throws {
+	) throws -> Bool {
 		guard autoLoadTape else {
-			return
+			return false
 		}
 		guard !quickLoadTape else {
-			return
+			return false
 		}
 		guard !autoLoadFallbackApplied else {
-			return
+			return false
 		}
 		guard let autoLoadCompletionFrame else {
-			return
+			return false
 		}
 		guard initialTapeBlocks > 0 else {
 			autoLoadFallbackApplied = true
-			return
+			return false
 		}
 		guard currentFrame >= autoLoadCompletionFrame + Self.autoLoadFallbackFramesAfterCommand else {
-			return
+			return false
 		}
 
 		autoLoadFallbackApplied = true
 		guard machine.remainingTapeBlocks == initialTapeBlocks else {
-			return
+			return false
 		}
 
 		let report = try quickLoadTapeIntoMachine(machine)
+		let loaderStartReached = try applyQuickLoadStartAddressIfRequested(
+			report: report,
+			machine: machine,
+			contextLabel: "Auto-load fallback",
+			forceInferredLoaderStartWhenNoExplicitJump: true
+		)
 		machine.ejectTape()
 		machine.clearAllKeys()
 		print(
 			"Auto-load fallback: quick-loaded \(report.loadedDataBlocks) data block(s), " +
 			"\(report.loadedCodeBlocks) code block(s), \(report.loadedProgramBlocks) program block(s)."
 		)
+		return loaderStartReached
 	}
 
 	private struct AutoLoadKeyboardSequencer {
+		private enum PendingTap {
+			case key(ZXKey)
+			case chord([ZXKey])
+		}
+
+		private enum Stage {
+			case loadToken
+			case space
+			case firstQuote
+			case secondQuote
+			case submit
+		}
+
+		private static let keyTapHoldFrames = 12
+		private static let keyTapReleaseFrames = 24
+		private static let chordTapHoldFrames = 24
+		private static let chordTapReleaseFrames = 48
+		private static let submitHoldFrames = 24
+
 		private var startFrame: Int?
 		private(set) var completionFrame: Int?
+		private var nextActionFrame: Int = 0
+		private var pendingTap: PendingTap?
+		private var releaseFrame: Int?
+		private var currentStage: Stage = .loadToken
 
 		mutating func applyIfReady(frame: Int, machine: ZXSpectrum) {
 			guard completionFrame == nil else {
@@ -1195,37 +1291,101 @@ struct ZXRun: AsyncParsableCommand {
 				print(String(format: "Auto-load: keyboard ready at frame %d (PC:%04X).", frame, readiness.programCounter))
 			}
 
-			guard let startFrame else {
+			guard startFrame != nil else {
 				return
 			}
 
-			switch frame - startFrame {
-				case 0:
-					machine.clearAllKeys()
-					machine.keyDown(.j)
-				case 2:
-					machine.keyUp(.j)
-				case 4:
-					machine.keyDown(.symbolShift)
-					machine.keyDown(.p)
-				case 6:
-					machine.keyUp(.p)
-					machine.keyUp(.symbolShift)
-				case 8:
-					machine.keyDown(.symbolShift)
-					machine.keyDown(.p)
-				case 10:
-					machine.keyUp(.p)
-					machine.keyUp(.symbolShift)
-				case 12:
-					machine.keyDown(.enter)
-				case 14:
-					machine.keyUp(.enter)
+			if let releaseFrame {
+				guard frame >= releaseFrame else {
+					return
+				}
+				let releaseDelayFrames: Int
+				switch pendingTap {
+					case .chord:
+						releaseDelayFrames = Self.chordTapReleaseFrames
+					default:
+						releaseDelayFrames = Self.keyTapReleaseFrames
+				}
+				let releasedTap = pendingTap
+				releasePendingTap(on: machine)
+				self.releaseFrame = nil
+				if currentStage == .submit, case .key(.enter)? = releasedTap {
 					completionFrame = frame
 					print("Auto-load: entered LOAD \"\" and ENTER.")
-				default:
 					return
+				}
+				nextActionFrame = frame + releaseDelayFrames
+				return
 			}
+
+			guard frame >= nextActionFrame else {
+				return
+			}
+
+			let linePrefix = currentEditLinePrefix(machine)
+
+			switch currentStage {
+				case .loadToken:
+					if linePrefix.starts(with: [0x80, 0xEF]) {
+						currentStage = .space
+						return
+					}
+					startTap(.key(.j), on: machine, at: frame, holdFrames: Self.keyTapHoldFrames)
+				case .space:
+					if linePrefix.starts(with: [0x80, 0xEF, 0x20]) {
+						currentStage = .firstQuote
+						return
+					}
+					startTap(.key(.space), on: machine, at: frame, holdFrames: Self.keyTapHoldFrames)
+				case .firstQuote:
+					if linePrefix.starts(with: [0x80, 0xEF, 0x20, 0x22]) {
+						currentStage = .secondQuote
+						return
+					}
+					startTap(.chord([.symbolShift, .p]), on: machine, at: frame, holdFrames: Self.chordTapHoldFrames)
+				case .secondQuote:
+					if linePrefix.starts(with: [0x80, 0xEF, 0x20, 0x22, 0x22]) {
+						currentStage = .submit
+						return
+					}
+					startTap(.chord([.symbolShift, .p]), on: machine, at: frame, holdFrames: Self.chordTapHoldFrames)
+				case .submit:
+					startTap(.key(.enter), on: machine, at: frame, holdFrames: Self.submitHoldFrames)
+			}
+		}
+
+		private func currentEditLinePrefix(_ machine: ZXSpectrum) -> [UInt8] {
+			let base: UInt16 = 0x5CCB
+			return (0..<8).map { machine.memory.read(base &+ UInt16($0)) }
+		}
+
+		private mutating func startTap(_ tap: PendingTap, on machine: ZXSpectrum, at frame: Int, holdFrames: Int) {
+			machine.clearAllKeys()
+			switch tap {
+				case .key(let key):
+					machine.keyDown(key)
+				case .chord(let keys):
+					for key in keys {
+						machine.keyDown(key)
+					}
+			}
+			pendingTap = tap
+			releaseFrame = frame + holdFrames
+		}
+
+		private mutating func releasePendingTap(on machine: ZXSpectrum) {
+			guard let pendingTap else {
+				return
+			}
+			switch pendingTap {
+				case .key(let key):
+					machine.keyUp(key)
+				case .chord(let keys):
+					for key in keys.reversed() {
+						machine.keyUp(key)
+					}
+			}
+			self.pendingTap = nil
 		}
 	}
 }
