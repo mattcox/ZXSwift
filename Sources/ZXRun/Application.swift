@@ -25,13 +25,13 @@ struct ZXRun: AsyncParsableCommand {
 	@Option(name: .shortAndLong, help: "Optional path to an explicit ROM file", transform: URL.init(fileURLWithPath:))
 	var rom: URL?
 
-	@Option(name: .long, help: "Optional path to a TAP tape file to insert before execution", transform: URL.init(fileURLWithPath:))
+	@Option(name: .long, help: "Optional path to a TAP or TZX tape file to insert before execution", transform: URL.init(fileURLWithPath:))
 	var tap: URL?
 
 	@ArgumentParser.Flag(name: .long, help: "Auto-type LOAD \"\" and ENTER during startup (requires --tap and frame-based execution)")
 	var autoLoadTape: Bool = false
 
-	@ArgumentParser.Flag(name: .long, help: "Bypass keyboard entry and quick-load TAP blocks directly into memory")
+	@ArgumentParser.Flag(name: .long, help: "Bypass keyboard entry and quick-load tape blocks directly into memory")
 	var quickLoadTape: Bool = false
 
 	@Option(name: .long, help: "Optional address to jump to after --quick-load-tape (hex 0xNNNN or decimal)")
@@ -953,7 +953,7 @@ struct ZXRun: AsyncParsableCommand {
 		  stepf [count]                     Step host 60Hz frames (default 1)
 		  stepc <cycles>                    Step an explicit cycle budget
 		  setpc <address>                   Set CPU PC (hex 0xNNNN or decimal)
-		  quickload                         Quick-load all TAP blocks into memory
+		  quickload                         Quick-load all parsed tape blocks into memory
 		  keydown <key>                     Queue key press
 		  keyup <key>                       Queue key release
 		  keytap <key> [frames]             Hold key for N host frames then release
@@ -961,7 +961,7 @@ struct ZXRun: AsyncParsableCommand {
 		  joystick none|<up down left right fire ...>
 		                                    Set Kempston state
 		  saveframe <path>                  Save latest frame as PPM
-		  loadtap <path>                    Insert TAP image
+		  loadtap <path>                    Insert TAP/TZX image
 		  savetap <path>                    Save tape deck TAP image
 		  loadsnapshot <path>               Restore machine snapshot
 		  savesnapshot <path>               Save machine snapshot
@@ -1063,6 +1063,9 @@ struct ZXRun: AsyncParsableCommand {
 		while index < tape.blocks.count {
 			let headerBlock = tape.blocks[index]
 			index += 1
+			guard headerBlock.supportsFastLoadTrap else {
+				continue
+			}
 
 			guard let header = parseTapeHeader(headerBlock) else {
 				continue
@@ -1071,7 +1074,7 @@ struct ZXRun: AsyncParsableCommand {
 				break
 			}
 			let dataBlock = tape.blocks[index]
-			guard dataBlock.flag == 0xFF else {
+			guard dataBlock.supportsFastLoadTrap && dataBlock.flag == 0xFF else {
 				continue
 			}
 			index += 1

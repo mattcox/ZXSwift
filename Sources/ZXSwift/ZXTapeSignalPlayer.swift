@@ -8,22 +8,22 @@
 import Foundation
 
 struct ZXTapeSignalPlayer {
-	private static let headerPilotPulseCount = 8_063
-	private static let dataPilotPulseCount = 3_223
-	private static let pilotPulseCycles = 2_168
-	private static let syncFirstPulseCycles = 667
-	private static let syncSecondPulseCycles = 735
-	private static let zeroBitPulseCycles = 855
-	private static let oneBitPulseCycles = 1_710
-	private static let pauseCycles = 3_500_000
-
 	enum Phase: Sendable, Codable {
 		case idle
-		case pilot(remainingPulses: Int)
-		case syncFirst
-		case syncSecond
-		case data(byteIndex: Int, bitMask: UInt8, pulseInBit: Int)
+		case dataPilot(remainingPulses: Int)
+		case dataSyncFirst
+		case dataSyncSecond
+		case dataBit(byteIndex: Int, bitIndexInByte: Int, pulseInBit: Int)
+		case tone(remainingPulses: Int)
+		case pulseSequence(index: Int)
 		case pause(remainingCycles: Int)
+		case completed
+	}
+
+	struct AdvanceResult: Sendable, Codable, Equatable {
+		let earHigh: Bool
+		let cyclesConsumed: Int
+		let blockCompleted: Bool
 	}
 
 	private var phase: Phase = .idle
@@ -38,41 +38,49 @@ struct ZXTapeSignalPlayer {
 		earHigh = true
 	}
 
-	mutating func advance(cycles: Int, currentBlock: ZXTapeBlock?) -> Bool {
+	mutating func advance(cycles: Int, currentBlock: ZXTapeBlock?) -> AdvanceResult {
 		synchronize(to: currentBlock)
-		guard cycles > 0 else {
-			return earHigh
-		}
 
-		var remainingCycles = cycles
-		while remainingCycles > 0 {
+		var remainingCycles = max(0, cycles)
+		var consumedCycles = 0
+
+		while true {
+			if case .completed = phase {
+				return AdvanceResult(earHigh: earHigh, cyclesConsumed: consumedCycles, blockCompleted: true)
+			}
+
+			if case .idle = phase {
+				consumedCycles += remainingCycles
+				return AdvanceResult(earHigh: earHigh, cyclesConsumed: consumedCycles, blockCompleted: false)
+			}
+
+			primeNextTransitionIfNeeded()
+
+			if remainingCycles <= 0 {
+				return AdvanceResult(earHigh: earHigh, cyclesConsumed: consumedCycles, blockCompleted: false)
+			}
+
 			guard cyclesUntilTransition > 0 else {
-				primeNextTransition()
-				if cyclesUntilTransition <= 0 {
-					break
-				}
+				phase = .completed
 				continue
 			}
 
 			if remainingCycles < cyclesUntilTransition {
 				cyclesUntilTransition -= remainingCycles
+				consumedCycles += remainingCycles
 				remainingCycles = 0
-				continue
+				return AdvanceResult(earHigh: earHigh, cyclesConsumed: consumedCycles, blockCompleted: false)
 			}
 
 			remainingCycles -= cyclesUntilTransition
+			consumedCycles += cyclesUntilTransition
 			cyclesUntilTransition = 0
 
-			if case .pause = phase {
-				advancePhaseAfterTransition()
-				continue
+			if phaseTogglesEar(phase) {
+				earHigh.toggle()
 			}
-
-			earHigh.toggle()
 			advancePhaseAfterTransition()
 		}
-
-		return earHigh
 	}
 
 	struct Snapshot: Sendable, Codable {
@@ -107,33 +115,72 @@ struct ZXTapeSignalPlayer {
 		earHigh = true
 		phase = initialPhase(for: nextBlock)
 		cyclesUntilTransition = 0
-		primeNextTransition()
+		primeNextTransitionIfNeeded()
 	}
 
-	private mutating func primeNextTransition() {
-		cyclesUntilTransition = duration(for: phase)
+	private mutating func primeNextTransitionIfNeeded() {
+		guard cyclesUntilTransition <= 0 else {
+			return
+		}
+
+		var iterationGuard = 0
+		while cyclesUntilTransition <= 0 {
+			iterationGuard += 1
+			if iterationGuard > 64 {
+				phase = .completed
+				return
+			}
+
+			let nextDuration = duration(for: phase)
+			if nextDuration > 0 {
+				cyclesUntilTransition = nextDuration
+				return
+			}
+
+			switch phase {
+				case .idle, .completed:
+					return
+				default:
+					advancePhaseAfterTransition()
+			}
+		}
 	}
 
 	private func duration(for phase: Phase) -> Int {
+		guard let currentBlock else {
+			return 0
+		}
+
 		switch phase {
-			case .idle:
+			case .idle, .completed:
 				return 0
-			case .pilot:
-				return Self.pilotPulseCycles
-			case .syncFirst:
-				return Self.syncFirstPulseCycles
-			case .syncSecond:
-				return Self.syncSecondPulseCycles
-			case .data(let byteIndex, let bitMask, _):
-				guard let currentBlock else {
+			case .dataPilot:
+				return currentBlock.dataTimings?.pilotPulseCycles ?? 0
+			case .dataSyncFirst:
+				return currentBlock.dataTimings?.syncFirstPulseCycles ?? 0
+			case .dataSyncSecond:
+				return currentBlock.dataTimings?.syncSecondPulseCycles ?? 0
+			case .dataBit(let byteIndex, let bitIndexInByte, _):
+				guard let timings = currentBlock.dataTimings else {
 					return 0
 				}
-				let bytes = currentBlock.encodedPayloadBytes()
-				guard byteIndex < bytes.count else {
+				let bytes = currentBlock.signalBytes
+				guard byteIndex >= 0 && byteIndex < bytes.count else {
 					return 0
 				}
-				let bitSet = (bytes[bytes.startIndex + byteIndex] & bitMask) != 0
-				return bitSet ? Self.oneBitPulseCycles : Self.zeroBitPulseCycles
+				guard bitIndexInByte >= 0 && bitIndexInByte < 8 else {
+					return 0
+				}
+				let mask = UInt8(0x80 >> bitIndexInByte)
+				let bitSet = (bytes[bytes.startIndex + byteIndex] & mask) != 0
+				return bitSet ? timings.oneBitPulseCycles : timings.zeroBitPulseCycles
+			case .tone:
+				return currentBlock.tonePulseCycles
+			case .pulseSequence(let index):
+				guard index >= 0 && index < currentBlock.pulseSequence.count else {
+					return 0
+				}
+				return currentBlock.pulseSequence[index]
 			case .pause(let remainingCycles):
 				return max(remainingCycles, 0)
 		}
@@ -143,57 +190,145 @@ struct ZXTapeSignalPlayer {
 		guard let block else {
 			return .idle
 		}
-		let pilotPulses = block.flag == 0x00 ? Self.headerPilotPulseCount : Self.dataPilotPulseCount
-		return .pilot(remainingPulses: pilotPulses)
+
+		switch block.signalKind {
+			case .data:
+				guard let timings = block.dataTimings, !block.signalBytes.isEmpty else {
+					return phaseAfterSignalBody(for: block)
+				}
+
+				if timings.pilotPulseCount > 0 {
+					return .dataPilot(remainingPulses: timings.pilotPulseCount)
+				}
+				if timings.syncFirstPulseCycles > 0 {
+					return .dataSyncFirst
+				}
+				if timings.syncSecondPulseCycles > 0 {
+					return .dataSyncSecond
+				}
+				return .dataBit(byteIndex: 0, bitIndexInByte: 0, pulseInBit: 0)
+
+			case .tone:
+				if block.tonePulseCount > 0 {
+					return .tone(remainingPulses: block.tonePulseCount)
+				}
+				return phaseAfterSignalBody(for: block)
+
+			case .pulseSequence:
+				if !block.pulseSequence.isEmpty {
+					return .pulseSequence(index: 0)
+				}
+				return phaseAfterSignalBody(for: block)
+
+			case .pause:
+				return phaseAfterSignalBody(for: block)
+		}
 	}
 
 	private mutating func advancePhaseAfterTransition() {
+		guard let currentBlock else {
+			phase = .idle
+			return
+		}
+
 		switch phase {
-			case .idle:
+			case .idle, .completed:
 				break
-			case .pilot(let remainingPulses):
+
+			case .dataPilot(let remainingPulses):
 				if remainingPulses > 1 {
-					phase = .pilot(remainingPulses: remainingPulses - 1)
+					phase = .dataPilot(remainingPulses: remainingPulses - 1)
+				}
+				else if (currentBlock.dataTimings?.syncFirstPulseCycles ?? 0) > 0 {
+					phase = .dataSyncFirst
+				}
+				else if (currentBlock.dataTimings?.syncSecondPulseCycles ?? 0) > 0 {
+					phase = .dataSyncSecond
 				}
 				else {
-					phase = .syncFirst
+					phase = .dataBit(byteIndex: 0, bitIndexInByte: 0, pulseInBit: 0)
 				}
-			case .syncFirst:
-				phase = .syncSecond
-			case .syncSecond:
-				phase = .data(byteIndex: 0, bitMask: 0x80, pulseInBit: 0)
-			case .data(let byteIndex, let bitMask, let pulseInBit):
-				guard let currentBlock else {
-					phase = .idle
+
+			case .dataSyncFirst:
+				if (currentBlock.dataTimings?.syncSecondPulseCycles ?? 0) > 0 {
+					phase = .dataSyncSecond
+				}
+				else {
+					phase = .dataBit(byteIndex: 0, bitIndexInByte: 0, pulseInBit: 0)
+				}
+
+			case .dataSyncSecond:
+				phase = .dataBit(byteIndex: 0, bitIndexInByte: 0, pulseInBit: 0)
+
+			case .dataBit(let byteIndex, let bitIndexInByte, let pulseInBit):
+				guard let timings = currentBlock.dataTimings else {
+					phase = phaseAfterSignalBody(for: currentBlock)
 					return
 				}
 
-				let bytes = currentBlock.encodedPayloadBytes()
-				if byteIndex >= bytes.count {
-					phase = .pause(remainingCycles: Self.pauseCycles)
+				let bytes = currentBlock.signalBytes
+				guard !bytes.isEmpty else {
+					phase = phaseAfterSignalBody(for: currentBlock)
 					return
 				}
 
 				if pulseInBit == 0 {
-					phase = .data(byteIndex: byteIndex, bitMask: bitMask, pulseInBit: 1)
+					phase = .dataBit(byteIndex: byteIndex, bitIndexInByte: bitIndexInByte, pulseInBit: 1)
 					return
 				}
 
-				let nextMask = bitMask >> 1
-				if nextMask == 0 {
-					let nextByteIndex = byteIndex + 1
-					if nextByteIndex >= bytes.count {
-						phase = .pause(remainingCycles: Self.pauseCycles)
-					}
-					else {
-						phase = .data(byteIndex: nextByteIndex, bitMask: 0x80, pulseInBit: 0)
-					}
+				let lastByteIndex = bytes.count - 1
+				let bitsInCurrentByte = byteIndex == lastByteIndex ? timings.usedBitsInLastByte : 8
+				let nextBitIndex = bitIndexInByte + 1
+
+				if nextBitIndex < bitsInCurrentByte {
+					phase = .dataBit(byteIndex: byteIndex, bitIndexInByte: nextBitIndex, pulseInBit: 0)
+					return
+				}
+
+				let nextByteIndex = byteIndex + 1
+				if nextByteIndex >= bytes.count {
+					phase = phaseAfterSignalBody(for: currentBlock)
 				}
 				else {
-					phase = .data(byteIndex: byteIndex, bitMask: nextMask, pulseInBit: 0)
+					phase = .dataBit(byteIndex: nextByteIndex, bitIndexInByte: 0, pulseInBit: 0)
 				}
+
+			case .tone(let remainingPulses):
+				if remainingPulses > 1 {
+					phase = .tone(remainingPulses: remainingPulses - 1)
+				}
+				else {
+					phase = phaseAfterSignalBody(for: currentBlock)
+				}
+
+			case .pulseSequence(let index):
+				let nextIndex = index + 1
+				if nextIndex < currentBlock.pulseSequence.count {
+					phase = .pulseSequence(index: nextIndex)
+				}
+				else {
+					phase = phaseAfterSignalBody(for: currentBlock)
+				}
+
 			case .pause:
-				phase = initialPhase(for: currentBlock)
+				phase = .completed
+		}
+	}
+
+	private func phaseAfterSignalBody(for block: ZXTapeBlock) -> Phase {
+		if block.pauseAfterBlockCycles > 0 {
+			return .pause(remainingCycles: block.pauseAfterBlockCycles)
+		}
+		return .completed
+	}
+
+	private func phaseTogglesEar(_ phase: Phase) -> Bool {
+		switch phase {
+			case .dataPilot, .dataSyncFirst, .dataSyncSecond, .dataBit, .tone, .pulseSequence:
+				return true
+			case .idle, .pause, .completed:
+				return false
 		}
 	}
 }
