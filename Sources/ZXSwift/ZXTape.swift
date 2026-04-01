@@ -95,13 +95,34 @@ public struct ZXTapeImage: Equatable, Sendable, Codable {
 		return parsedBlocks
 	}
 
+	private enum ParsedTZXEntry {
+		case playable(ZXTapeBlock)
+		case jump(relativeOffset: Int16)
+		case loopStart(repetitions: Int)
+		case loopEnd
+		case callSequence(relativeOffsets: [Int16])
+		case returnSequence
+	}
+
+	private struct TZXLoopFrame {
+		let bodyStartIndex: Int
+		var remainingIterations: Int
+	}
+
+	private struct TZXCallFrame {
+		let callEntryIndex: Int
+		let returnIndex: Int
+		let relativeOffsets: [Int16]
+		var nextOffsetIndex: Int
+	}
+
 	private static func parseTZXBlocks(from data: Data) throws -> [ZXTapeBlock] {
 		guard data.count >= tzxHeaderLength else {
 			throw ZXError.invalidTapeImage(reason: "Truncated TZX header.")
 		}
 
-		var parsedBlocks: [ZXTapeBlock] = []
-		parsedBlocks.reserveCapacity(64)
+		var parsedEntries: [ParsedTZXEntry] = []
+		parsedEntries.reserveCapacity(64)
 
 		var offset = tzxHeaderLength
 		while offset < data.count {
@@ -122,7 +143,6 @@ public struct ZXTapeImage: Equatable, Sendable, Codable {
 					guard blockLength > 0 else {
 						throw ZXError.invalidTapeImage(reason: "Encountered zero-length TZX block at byte \(blockStartOffset).")
 					}
-
 					guard (offset + blockLength) <= data.count else {
 						throw ZXError.invalidTapeImage(
 							reason: "TZX block at byte \(blockStartOffset) declares \(blockLength) bytes but file ended early."
@@ -131,11 +151,13 @@ public struct ZXTapeImage: Equatable, Sendable, Codable {
 
 					let blockBytes = Data(data[offset..<(offset + blockLength)])
 					offset += blockLength
-					parsedBlocks.append(
-						try parseStandardSpeedBlock(
-							blockBytes: blockBytes,
-							pauseMilliseconds: pauseMilliseconds,
-							blockStartOffset: blockStartOffset
+					parsedEntries.append(
+						.playable(
+							try parseStandardSpeedBlock(
+								blockBytes: blockBytes,
+								pauseMilliseconds: pauseMilliseconds,
+								blockStartOffset: blockStartOffset
+							)
 						)
 					)
 
@@ -175,11 +197,13 @@ public struct ZXTapeImage: Equatable, Sendable, Codable {
 						oneBitPulseCycles: oneBitPulseCycles,
 						usedBitsInLastByte: usedBitsInLastByte == 0 ? 8 : usedBitsInLastByte
 					)
-					parsedBlocks.append(
-						.turboDataBlock(
-							signalBytes: blockBytes,
-							timings: timings,
-							pauseAfterBlockCycles: ZXTapeBlock.pauseCycles(milliseconds: pauseMilliseconds)
+					parsedEntries.append(
+						.playable(
+							.turboDataBlock(
+								signalBytes: blockBytes,
+								timings: timings,
+								pauseAfterBlockCycles: ZXTapeBlock.pauseCycles(milliseconds: pauseMilliseconds)
+							)
 						)
 					)
 
@@ -190,7 +214,7 @@ public struct ZXTapeImage: Equatable, Sendable, Codable {
 					let pulseCycles = Int(readUInt16LE(from: data, at: offset))
 					let pulseCount = Int(readUInt16LE(from: data, at: offset + 2))
 					offset += 4
-					parsedBlocks.append(.pureToneBlock(pulseCycles: pulseCycles, pulseCount: pulseCount))
+					parsedEntries.append(.playable(.pureToneBlock(pulseCycles: pulseCycles, pulseCount: pulseCount)))
 
 				case 0x13:
 					guard offset < data.count else {
@@ -209,7 +233,7 @@ public struct ZXTapeImage: Equatable, Sendable, Codable {
 						pulses.append(Int(readUInt16LE(from: data, at: offset)))
 						offset += 2
 					}
-					parsedBlocks.append(.pulseSequenceBlock(pulseCycles: pulses))
+					parsedEntries.append(.playable(.pulseSequenceBlock(pulseCycles: pulses)))
 
 				case 0x14:
 					guard (offset + 10) <= data.count else {
@@ -243,11 +267,45 @@ public struct ZXTapeImage: Equatable, Sendable, Codable {
 						oneBitPulseCycles: oneBitPulseCycles,
 						usedBitsInLastByte: usedBitsInLastByte == 0 ? 8 : usedBitsInLastByte
 					)
-					parsedBlocks.append(
-						.turboDataBlock(
-							signalBytes: blockBytes,
-							timings: timings,
-							pauseAfterBlockCycles: ZXTapeBlock.pauseCycles(milliseconds: pauseMilliseconds)
+					parsedEntries.append(
+						.playable(
+							.turboDataBlock(
+								signalBytes: blockBytes,
+								timings: timings,
+								pauseAfterBlockCycles: ZXTapeBlock.pauseCycles(milliseconds: pauseMilliseconds)
+							)
+						)
+					)
+
+				case 0x15:
+					guard (offset + 8) <= data.count else {
+						throw ZXError.invalidTapeImage(reason: "Truncated TZX direct-recording block header at byte \(blockStartOffset).")
+					}
+					let sampleCycles = Int(readUInt16LE(from: data, at: offset + 0))
+					let pauseMilliseconds = Int(readUInt16LE(from: data, at: offset + 2))
+					let usedBitsInLastByte = Int(data[offset + 4])
+					let blockLength = Int(readUInt24LE(from: data, at: offset + 5))
+					offset += 8
+
+					guard blockLength > 0 else {
+						throw ZXError.invalidTapeImage(reason: "Encountered zero-length TZX direct-recording block at byte \(blockStartOffset).")
+					}
+					guard (offset + blockLength) <= data.count else {
+						throw ZXError.invalidTapeImage(
+							reason: "TZX direct-recording block at byte \(blockStartOffset) declares \(blockLength) bytes but file ended early."
+						)
+					}
+
+					let samples = Data(data[offset..<(offset + blockLength)])
+					offset += blockLength
+					parsedEntries.append(
+						.playable(
+							.directRecordingBlock(
+								samples: samples,
+								sampleCycles: sampleCycles,
+								usedBitsInLastByte: usedBitsInLastByte == 0 ? 8 : usedBitsInLastByte,
+								pauseAfterBlockCycles: ZXTapeBlock.pauseCycles(milliseconds: pauseMilliseconds)
+							)
 						)
 					)
 
@@ -258,7 +316,49 @@ public struct ZXTapeImage: Equatable, Sendable, Codable {
 					let pauseMilliseconds = Int(readUInt16LE(from: data, at: offset))
 					offset += 2
 					let pauseCycles = pauseMilliseconds == 0 ? 0 : ZXTapeBlock.pauseCycles(milliseconds: pauseMilliseconds)
-					parsedBlocks.append(.pauseBlock(cycles: pauseCycles))
+					parsedEntries.append(.playable(.pauseBlock(cycles: pauseCycles)))
+
+				case 0x23:
+					guard (offset + 2) <= data.count else {
+						throw ZXError.invalidTapeImage(reason: "Truncated TZX jump block at byte \(blockStartOffset).")
+					}
+					let relativeOffset = readInt16LE(from: data, at: offset)
+					offset += 2
+					parsedEntries.append(.jump(relativeOffset: relativeOffset))
+
+				case 0x24:
+					guard (offset + 2) <= data.count else {
+						throw ZXError.invalidTapeImage(reason: "Truncated TZX loop-start block at byte \(blockStartOffset).")
+					}
+					let rawRepetitions = Int(readUInt16LE(from: data, at: offset))
+					offset += 2
+					let repetitions = rawRepetitions == 0 ? 65_536 : rawRepetitions
+					parsedEntries.append(.loopStart(repetitions: repetitions))
+
+				case 0x25:
+					parsedEntries.append(.loopEnd)
+
+				case 0x26:
+					guard (offset + 2) <= data.count else {
+						throw ZXError.invalidTapeImage(reason: "Truncated TZX call-sequence block at byte \(blockStartOffset).")
+					}
+					let callCount = Int(readUInt16LE(from: data, at: offset))
+					offset += 2
+					guard (offset + (callCount * 2)) <= data.count else {
+						throw ZXError.invalidTapeImage(
+							reason: "TZX call-sequence block at byte \(blockStartOffset) is truncated (expected \(callCount) calls)."
+						)
+					}
+					var relativeOffsets: [Int16] = []
+					relativeOffsets.reserveCapacity(callCount)
+					for _ in 0..<callCount {
+						relativeOffsets.append(readInt16LE(from: data, at: offset))
+						offset += 2
+					}
+					parsedEntries.append(.callSequence(relativeOffsets: relativeOffsets))
+
+				case 0x27:
+					parsedEntries.append(.returnSequence)
 
 				// Metadata blocks we can safely ignore for playback.
 				case 0x21:
@@ -354,12 +454,6 @@ public struct ZXTapeImage: Equatable, Sendable, Codable {
 					}
 					offset += 9
 
-				// Control-flow blocks need explicit support to avoid incorrect sequencing.
-				case 0x23, 0x24, 0x25, 0x26, 0x27:
-					throw ZXError.invalidTapeImage(
-						reason: "Unsupported TZX control-flow block id \(String(format: "0x%02X", blockID)) at byte \(blockStartOffset)."
-					)
-
 				default:
 					throw ZXError.invalidTapeImage(
 						reason: "Unsupported TZX block id \(String(format: "0x%02X", blockID)) at byte \(blockStartOffset)."
@@ -367,7 +461,130 @@ public struct ZXTapeImage: Equatable, Sendable, Codable {
 			}
 		}
 
-		return parsedBlocks
+		return try resolveTZXPlayableBlocks(from: parsedEntries)
+	}
+
+	private static func resolveTZXPlayableBlocks(from entries: [ParsedTZXEntry]) throws -> [ZXTapeBlock] {
+		var resolved: [ZXTapeBlock] = []
+		resolved.reserveCapacity(entries.count)
+
+		var loopStack: [TZXLoopFrame] = []
+		var callStack: [TZXCallFrame] = []
+		var programCounter = 0
+		var steps = 0
+		let maxSteps = max(100_000, entries.count * 20_000)
+
+		while programCounter < entries.count {
+			steps += 1
+			if steps > maxSteps {
+				throw ZXError.invalidTapeImage(
+					reason: "Exceeded TZX control-flow step limit while resolving tape sequence (possible infinite loop)."
+				)
+			}
+
+			switch entries[programCounter] {
+				case .playable(let block):
+					resolved.append(block)
+					programCounter += 1
+
+				case .jump(let relativeOffset):
+					programCounter = try controlFlowTargetIndex(
+						from: programCounter,
+						relativeOffset: relativeOffset,
+						entryCount: entries.count,
+						allowsPastEnd: true
+					)
+
+				case .loopStart(let repetitions):
+					loopStack.append(
+						TZXLoopFrame(
+							bodyStartIndex: programCounter + 1,
+							remainingIterations: max(1, repetitions)
+						)
+					)
+					programCounter += 1
+
+				case .loopEnd:
+					guard var frame = loopStack.last else {
+						throw ZXError.invalidTapeImage(reason: "TZX loop-end block without matching loop-start.")
+					}
+					if frame.remainingIterations > 1 {
+						frame.remainingIterations -= 1
+						loopStack[loopStack.count - 1] = frame
+						programCounter = frame.bodyStartIndex
+					}
+					else {
+						loopStack.removeLast()
+						programCounter += 1
+					}
+
+				case .callSequence(let relativeOffsets):
+					guard !relativeOffsets.isEmpty else {
+						programCounter += 1
+						continue
+					}
+					callStack.append(
+						TZXCallFrame(
+							callEntryIndex: programCounter,
+							returnIndex: programCounter + 1,
+							relativeOffsets: relativeOffsets,
+							nextOffsetIndex: 1
+						)
+					)
+					programCounter = try controlFlowTargetIndex(
+						from: programCounter,
+						relativeOffset: relativeOffsets[0],
+						entryCount: entries.count,
+						allowsPastEnd: false
+					)
+
+				case .returnSequence:
+					guard var frame = callStack.last else {
+						throw ZXError.invalidTapeImage(reason: "TZX return block without an active call sequence.")
+					}
+
+					if frame.nextOffsetIndex < frame.relativeOffsets.count {
+						let relativeOffset = frame.relativeOffsets[frame.nextOffsetIndex]
+						frame.nextOffsetIndex += 1
+						callStack[callStack.count - 1] = frame
+						programCounter = try controlFlowTargetIndex(
+							from: frame.callEntryIndex,
+							relativeOffset: relativeOffset,
+							entryCount: entries.count,
+							allowsPastEnd: false
+						)
+					}
+					else {
+						callStack.removeLast()
+						programCounter = frame.returnIndex
+					}
+			}
+		}
+
+		guard callStack.isEmpty else {
+			throw ZXError.invalidTapeImage(reason: "TZX ended with an unterminated call sequence.")
+		}
+		guard loopStack.isEmpty else {
+			throw ZXError.invalidTapeImage(reason: "TZX ended with an unterminated loop block.")
+		}
+
+		return resolved
+	}
+
+	private static func controlFlowTargetIndex(
+		from currentIndex: Int,
+		relativeOffset: Int16,
+		entryCount: Int,
+		allowsPastEnd: Bool
+	) throws -> Int {
+		let targetIndex = currentIndex + 1 + Int(relativeOffset)
+		let upperBound = allowsPastEnd ? entryCount : (entryCount - 1)
+		guard targetIndex >= 0 && targetIndex <= upperBound else {
+			throw ZXError.invalidTapeImage(
+				reason: "TZX control-flow jump targeted entry \(targetIndex), which is outside 0...\(upperBound)."
+			)
+		}
+		return targetIndex
 	}
 
 	private static func parseStandardSpeedBlock(
@@ -393,6 +610,10 @@ public struct ZXTapeImage: Equatable, Sendable, Codable {
 
 	private static func readUInt16LE(from data: Data, at offset: Int) -> UInt16 {
 		UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
+	}
+
+	private static func readInt16LE(from data: Data, at offset: Int) -> Int16 {
+		Int16(bitPattern: readUInt16LE(from: data, at: offset))
 	}
 
 	private static func readUInt24LE(from data: Data, at offset: Int) -> UInt32 {
@@ -442,6 +663,7 @@ public enum ZXTapeSignalKind: String, Equatable, Sendable, Codable {
 	case tone
 	case pulseSequence
 	case pause
+	case directRecording
 }
 
 public struct ZXTapeBlock: Equatable, Sendable, Codable {
@@ -465,6 +687,8 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 	public let tonePulseCycles: Int
 	public let tonePulseCount: Int
 	public let pulseSequence: [Int]
+	public let directSampleCycles: Int
+	public let directUsedBitsInLastByte: Int
 	public let pauseAfterBlockCycles: Int
 	public let supportsFastLoadTrap: Bool
 
@@ -478,6 +702,8 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 		case tonePulseCycles
 		case tonePulseCount
 		case pulseSequence
+		case directSampleCycles
+		case directUsedBitsInLastByte
 		case pauseAfterBlockCycles
 		case supportsFastLoadTrap
 	}
@@ -498,6 +724,8 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 		self.tonePulseCycles = 0
 		self.tonePulseCount = 0
 		self.pulseSequence = []
+		self.directSampleCycles = 0
+		self.directUsedBitsInLastByte = 8
 		self.pauseAfterBlockCycles = max(0, pauseAfterBlockCycles)
 		self.supportsFastLoadTrap = true
 	}
@@ -524,12 +752,14 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 			signalKind: .data,
 			signalBytes: signalBytes,
 			dataTimings: timings,
-			tonePulseCycles: 0,
-			tonePulseCount: 0,
-			pulseSequence: [],
-			pauseAfterBlockCycles: max(0, pauseAfterBlockCycles),
-			supportsFastLoadTrap: false
-		)
+				tonePulseCycles: 0,
+				tonePulseCount: 0,
+				pulseSequence: [],
+				directSampleCycles: 0,
+				directUsedBitsInLastByte: 8,
+				pauseAfterBlockCycles: max(0, pauseAfterBlockCycles),
+				supportsFastLoadTrap: false
+			)
 	}
 
 	static func pureToneBlock(pulseCycles: Int, pulseCount: Int) -> ZXTapeBlock {
@@ -540,12 +770,14 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 			signalKind: .tone,
 			signalBytes: Data(),
 			dataTimings: nil,
-			tonePulseCycles: max(1, pulseCycles),
-			tonePulseCount: max(0, pulseCount),
-			pulseSequence: [],
-			pauseAfterBlockCycles: 0,
-			supportsFastLoadTrap: false
-		)
+				tonePulseCycles: max(1, pulseCycles),
+				tonePulseCount: max(0, pulseCount),
+				pulseSequence: [],
+				directSampleCycles: 0,
+				directUsedBitsInLastByte: 8,
+				pauseAfterBlockCycles: 0,
+				supportsFastLoadTrap: false
+			)
 	}
 
 	static func pulseSequenceBlock(pulseCycles: [Int], pauseAfterBlockCycles: Int = 0) -> ZXTapeBlock {
@@ -556,9 +788,34 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 			signalKind: .pulseSequence,
 			signalBytes: Data(),
 			dataTimings: nil,
+				tonePulseCycles: 0,
+				tonePulseCount: 0,
+				pulseSequence: pulseCycles.map { max(1, $0) },
+				directSampleCycles: 0,
+				directUsedBitsInLastByte: 8,
+				pauseAfterBlockCycles: max(0, pauseAfterBlockCycles),
+				supportsFastLoadTrap: false
+			)
+	}
+
+	static func directRecordingBlock(
+		samples: Data,
+		sampleCycles: Int,
+		usedBitsInLastByte: Int,
+		pauseAfterBlockCycles: Int
+	) -> ZXTapeBlock {
+		ZXTapeBlock(
+			flag: 0x00,
+			payload: Data(),
+			checksum: 0x00,
+			signalKind: .directRecording,
+			signalBytes: samples,
+			dataTimings: nil,
 			tonePulseCycles: 0,
 			tonePulseCount: 0,
-			pulseSequence: pulseCycles.map { max(1, $0) },
+			pulseSequence: [],
+			directSampleCycles: max(1, sampleCycles),
+			directUsedBitsInLastByte: min(max(usedBitsInLastByte, 1), 8),
 			pauseAfterBlockCycles: max(0, pauseAfterBlockCycles),
 			supportsFastLoadTrap: false
 		)
@@ -575,6 +832,8 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 			tonePulseCycles: 0,
 			tonePulseCount: 0,
 			pulseSequence: [],
+			directSampleCycles: 0,
+			directUsedBitsInLastByte: 8,
 			pauseAfterBlockCycles: max(0, cycles),
 			supportsFastLoadTrap: false
 		)
@@ -590,6 +849,8 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 		tonePulseCycles: Int,
 		tonePulseCount: Int,
 		pulseSequence: [Int],
+		directSampleCycles: Int,
+		directUsedBitsInLastByte: Int,
 		pauseAfterBlockCycles: Int,
 		supportsFastLoadTrap: Bool
 	) {
@@ -602,6 +863,8 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 		self.tonePulseCycles = max(0, tonePulseCycles)
 		self.tonePulseCount = max(0, tonePulseCount)
 		self.pulseSequence = pulseSequence
+		self.directSampleCycles = max(0, directSampleCycles)
+		self.directUsedBitsInLastByte = min(max(directUsedBitsInLastByte, 1), 8)
 		self.pauseAfterBlockCycles = max(0, pauseAfterBlockCycles)
 		self.supportsFastLoadTrap = supportsFastLoadTrap
 	}
@@ -628,6 +891,30 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 		return encodedPayloadBytes()
 	}
 
+	var directSampleCount: Int {
+		guard signalKind == .directRecording else {
+			return 0
+		}
+		guard !signalBytes.isEmpty else {
+			return 0
+		}
+		return ((signalBytes.count - 1) * 8) + directUsedBitsInLastByte
+	}
+
+	func directSampleLevel(at sampleIndex: Int) -> Bool? {
+		guard signalKind == .directRecording else {
+			return nil
+		}
+		guard sampleIndex >= 0 && sampleIndex < directSampleCount else {
+			return nil
+		}
+		let byteIndex = sampleIndex / 8
+		let bitIndex = sampleIndex % 8
+		let byte = signalBytes[signalBytes.startIndex + byteIndex]
+		let mask = UInt8(0x80 >> bitIndex)
+		return (byte & mask) != 0
+	}
+
 	static func pauseCycles(milliseconds: Int) -> Int {
 		max(0, milliseconds) * cyclesPerMillisecond
 	}
@@ -647,6 +934,8 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 		let decodedTonePulseCycles = try container.decodeIfPresent(Int.self, forKey: .tonePulseCycles) ?? 0
 		let decodedTonePulseCount = try container.decodeIfPresent(Int.self, forKey: .tonePulseCount) ?? 0
 		let decodedPulseSequence = try container.decodeIfPresent([Int].self, forKey: .pulseSequence) ?? []
+		let decodedDirectSampleCycles = try container.decodeIfPresent(Int.self, forKey: .directSampleCycles) ?? 0
+		let decodedDirectUsedBitsInLastByte = try container.decodeIfPresent(Int.self, forKey: .directUsedBitsInLastByte) ?? 8
 		let decodedPauseAfterBlockCycles = try container.decodeIfPresent(Int.self, forKey: .pauseAfterBlockCycles)
 			?? Self.defaultPauseAfterBlockCycles
 		let decodedSupportsFastLoadTrap = try container.decodeIfPresent(Bool.self, forKey: .supportsFastLoadTrap)
@@ -662,6 +951,8 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 			tonePulseCycles: decodedTonePulseCycles,
 			tonePulseCount: decodedTonePulseCount,
 			pulseSequence: decodedPulseSequence,
+			directSampleCycles: decodedDirectSampleCycles,
+			directUsedBitsInLastByte: decodedDirectUsedBitsInLastByte,
 			pauseAfterBlockCycles: decodedPauseAfterBlockCycles,
 			supportsFastLoadTrap: decodedSupportsFastLoadTrap
 		)
@@ -678,6 +969,8 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 		try container.encode(tonePulseCycles, forKey: .tonePulseCycles)
 		try container.encode(tonePulseCount, forKey: .tonePulseCount)
 		try container.encode(pulseSequence, forKey: .pulseSequence)
+		try container.encode(directSampleCycles, forKey: .directSampleCycles)
+		try container.encode(directUsedBitsInLastByte, forKey: .directUsedBitsInLastByte)
 		try container.encode(pauseAfterBlockCycles, forKey: .pauseAfterBlockCycles)
 		try container.encode(supportsFastLoadTrap, forKey: .supportsFastLoadTrap)
 	}

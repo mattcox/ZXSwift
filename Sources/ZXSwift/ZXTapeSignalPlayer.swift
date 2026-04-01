@@ -14,6 +14,7 @@ struct ZXTapeSignalPlayer {
 		case dataSyncFirst
 		case dataSyncSecond
 		case dataBit(byteIndex: Int, bitIndexInByte: Int, pulseInBit: Int)
+		case directSample(sampleIndex: Int, totalSamples: Int)
 		case tone(remainingPulses: Int)
 		case pulseSequence(index: Int)
 		case pause(remainingCycles: Int)
@@ -54,6 +55,7 @@ struct ZXTapeSignalPlayer {
 				return AdvanceResult(earHigh: earHigh, cyclesConsumed: consumedCycles, blockCompleted: false)
 			}
 
+			applyOutputLevelForCurrentPhase()
 			primeNextTransitionIfNeeded()
 
 			if remainingCycles <= 0 {
@@ -174,6 +176,8 @@ struct ZXTapeSignalPlayer {
 				let mask = UInt8(0x80 >> bitIndexInByte)
 				let bitSet = (bytes[bytes.startIndex + byteIndex] & mask) != 0
 				return bitSet ? timings.oneBitPulseCycles : timings.zeroBitPulseCycles
+			case .directSample:
+				return currentBlock.directSampleCycles
 			case .tone:
 				return currentBlock.tonePulseCycles
 			case .pulseSequence(let index):
@@ -192,7 +196,7 @@ struct ZXTapeSignalPlayer {
 		}
 
 		switch block.signalKind {
-			case .data:
+				case .data:
 				guard let timings = block.dataTimings, !block.signalBytes.isEmpty else {
 					return phaseAfterSignalBody(for: block)
 				}
@@ -203,12 +207,19 @@ struct ZXTapeSignalPlayer {
 				if timings.syncFirstPulseCycles > 0 {
 					return .dataSyncFirst
 				}
-				if timings.syncSecondPulseCycles > 0 {
-					return .dataSyncSecond
-				}
-				return .dataBit(byteIndex: 0, bitIndexInByte: 0, pulseInBit: 0)
+					if timings.syncSecondPulseCycles > 0 {
+						return .dataSyncSecond
+					}
+					return .dataBit(byteIndex: 0, bitIndexInByte: 0, pulseInBit: 0)
 
-			case .tone:
+				case .directRecording:
+					let sampleCount = block.directSampleCount
+					if sampleCount > 0 && block.directSampleCycles > 0 {
+						return .directSample(sampleIndex: 0, totalSamples: sampleCount)
+					}
+					return phaseAfterSignalBody(for: block)
+
+				case .tone:
 				if block.tonePulseCount > 0 {
 					return .tone(remainingPulses: block.tonePulseCount)
 				}
@@ -260,7 +271,7 @@ struct ZXTapeSignalPlayer {
 			case .dataSyncSecond:
 				phase = .dataBit(byteIndex: 0, bitIndexInByte: 0, pulseInBit: 0)
 
-			case .dataBit(let byteIndex, let bitIndexInByte, let pulseInBit):
+				case .dataBit(let byteIndex, let bitIndexInByte, let pulseInBit):
 				guard let timings = currentBlock.dataTimings else {
 					phase = phaseAfterSignalBody(for: currentBlock)
 					return
@@ -287,14 +298,23 @@ struct ZXTapeSignalPlayer {
 				}
 
 				let nextByteIndex = byteIndex + 1
-				if nextByteIndex >= bytes.count {
-					phase = phaseAfterSignalBody(for: currentBlock)
-				}
-				else {
-					phase = .dataBit(byteIndex: nextByteIndex, bitIndexInByte: 0, pulseInBit: 0)
-				}
+					if nextByteIndex >= bytes.count {
+						phase = phaseAfterSignalBody(for: currentBlock)
+					}
+					else {
+						phase = .dataBit(byteIndex: nextByteIndex, bitIndexInByte: 0, pulseInBit: 0)
+					}
 
-			case .tone(let remainingPulses):
+				case .directSample(let sampleIndex, let totalSamples):
+					let nextSample = sampleIndex + 1
+					if nextSample < totalSamples {
+						phase = .directSample(sampleIndex: nextSample, totalSamples: totalSamples)
+					}
+					else {
+						phase = phaseAfterSignalBody(for: currentBlock)
+					}
+
+				case .tone(let remainingPulses):
 				if remainingPulses > 1 {
 					phase = .tone(remainingPulses: remainingPulses - 1)
 				}
@@ -327,8 +347,20 @@ struct ZXTapeSignalPlayer {
 		switch phase {
 			case .dataPilot, .dataSyncFirst, .dataSyncSecond, .dataBit, .tone, .pulseSequence:
 				return true
-			case .idle, .pause, .completed:
+			case .idle, .pause, .completed, .directSample:
 				return false
+		}
+	}
+
+	private mutating func applyOutputLevelForCurrentPhase() {
+		guard case .directSample(let sampleIndex, _) = phase else {
+			return
+		}
+		guard let block = currentBlock else {
+			return
+		}
+		if let level = block.directSampleLevel(at: sampleIndex) {
+			earHigh = level
 		}
 	}
 }

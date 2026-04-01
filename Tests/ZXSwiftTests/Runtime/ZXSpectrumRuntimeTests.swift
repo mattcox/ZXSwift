@@ -460,9 +460,53 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertFalse(pureDataBlock.supportsFastLoadTrap)
 	}
 
+	func testTZXImageResolvesControlFlowBlocks() throws {
+		let calledPayload = Data([0x10])
+		let mainPayload = Data([0x20])
+		let finalPayload = Data([0x30])
+		let loopPayload = Data([0x40])
+		let tzxData = makeTzxImage(blocks: [
+			makeTzxCallSequenceBlock(offsets: [2]),
+			makeTzxStandardSpeedBlock(flag: 0xFF, payload: mainPayload, pauseMilliseconds: 100),
+			makeTzxJumpBlock(relativeOffset: 2),
+			makeTzxStandardSpeedBlock(flag: 0xFF, payload: calledPayload, pauseMilliseconds: 100),
+			makeTzxReturnBlock(),
+			makeTzxLoopStartBlock(repetitions: 2),
+			makeTzxStandardSpeedBlock(flag: 0xFF, payload: loopPayload, pauseMilliseconds: 100),
+			makeTzxLoopEndBlock(),
+			makeTzxStandardSpeedBlock(flag: 0xFF, payload: finalPayload, pauseMilliseconds: 100)
+		])
+
+		let image = try ZXTapeImage(data: tzxData)
+		let payloads = image.blocks.filter(\.supportsFastLoadTrap).map(\.payload)
+		XCTAssertEqual(payloads, [calledPayload, mainPayload, loopPayload, loopPayload, finalPayload])
+	}
+
+	func testTZXImageParsesDirectRecordingBlock() throws {
+		let samples = Data([0b1010_0000])
+		let tzxData = makeTzxImage(blocks: [
+			makeTzxDirectRecordingBlock(
+				sampleCycles: 128,
+				pauseMilliseconds: 250,
+				usedBitsInLastByte: 4,
+				samples: samples
+			)
+		])
+
+		let image = try ZXTapeImage(data: tzxData)
+		let block = try XCTUnwrap(image.blocks.first)
+		XCTAssertEqual(block.signalKind, .directRecording)
+		XCTAssertEqual(block.signalBytes, samples)
+		XCTAssertEqual(block.directSampleCycles, 128)
+		XCTAssertEqual(block.directUsedBitsInLastByte, 4)
+		XCTAssertEqual(block.directSampleCount, 4)
+		XCTAssertEqual(block.pauseAfterBlockCycles, 875_000)
+		XCTAssertFalse(block.supportsFastLoadTrap)
+	}
+
 	func testTZXImageRejectsUnsupportedBlockID() {
 		var data = Data([0x5A, 0x58, 0x54, 0x61, 0x70, 0x65, 0x21, 0x1A, 0x01, 0x14])
-		data.append(0x24)
+		data.append(0x19)
 		XCTAssertThrowsError(try ZXTapeImage(data: data))
 	}
 
@@ -499,6 +543,40 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		}
 
 		XCTAssertEqual(machine.remainingTapeBlocks, 1)
+	}
+
+	func testSpectrumDirectRecordingBlockDrivesEarLevel() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		let tzxData = makeTzxImage(blocks: [
+			makeTzxDirectRecordingBlock(
+				sampleCycles: 64,
+				pauseMilliseconds: 0,
+				usedBitsInLastByte: 2,
+				samples: Data([0b1000_0000])
+			)
+		])
+		try machine.insertTape(data: tzxData)
+		machine.processor.installTrapContext(
+			.init(
+				programCounter: 0x0556,
+				stackPointer: 0x8000,
+				expectedFlag: 0x00,
+				destinationAddress: 0x9000,
+				requestedLength: 0x0000,
+				carrySet: true
+			)
+		)
+
+		var observedEarStates = Set<UInt8>()
+		for _ in 0..<4 {
+			_ = try machine.step(cycleBudget: 32)
+			observedEarStates.insert(machine.ports.read(0x00FE) & 0x40)
+		}
+
+		XCTAssertEqual(observedEarStates, [0x00, 0x40])
 	}
 
 	func testSpectrumTapeSignalTogglesEarBitWhileTapeInserted() throws {
@@ -1124,5 +1202,61 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		encoded.append(UInt8(pulseCount & 0xFF))
 		encoded.append(UInt8((pulseCount >> 8) & 0xFF))
 		return encoded
+	}
+
+	private func makeTzxDirectRecordingBlock(
+		sampleCycles: UInt16,
+		pauseMilliseconds: UInt16,
+		usedBitsInLastByte: UInt8,
+		samples: Data
+	) -> Data {
+		var encoded = Data([0x15])
+		encoded.append(UInt8(sampleCycles & 0xFF))
+		encoded.append(UInt8((sampleCycles >> 8) & 0xFF))
+		encoded.append(UInt8(pauseMilliseconds & 0xFF))
+		encoded.append(UInt8((pauseMilliseconds >> 8) & 0xFF))
+		encoded.append(usedBitsInLastByte)
+		let length = UInt32(samples.count)
+		encoded.append(UInt8(length & 0xFF))
+		encoded.append(UInt8((length >> 8) & 0xFF))
+		encoded.append(UInt8((length >> 16) & 0xFF))
+		encoded.append(samples)
+		return encoded
+	}
+
+	private func makeTzxJumpBlock(relativeOffset: Int16) -> Data {
+		let value = UInt16(bitPattern: relativeOffset)
+		var encoded = Data([0x23])
+		encoded.append(UInt8(value & 0xFF))
+		encoded.append(UInt8((value >> 8) & 0xFF))
+		return encoded
+	}
+
+	private func makeTzxLoopStartBlock(repetitions: UInt16) -> Data {
+		var encoded = Data([0x24])
+		encoded.append(UInt8(repetitions & 0xFF))
+		encoded.append(UInt8((repetitions >> 8) & 0xFF))
+		return encoded
+	}
+
+	private func makeTzxLoopEndBlock() -> Data {
+		Data([0x25])
+	}
+
+	private func makeTzxCallSequenceBlock(offsets: [Int16]) -> Data {
+		let count = UInt16(clamping: offsets.count)
+		var encoded = Data([0x26])
+		encoded.append(UInt8(count & 0xFF))
+		encoded.append(UInt8((count >> 8) & 0xFF))
+		for offset in offsets {
+			let value = UInt16(bitPattern: offset)
+			encoded.append(UInt8(value & 0xFF))
+			encoded.append(UInt8((value >> 8) & 0xFF))
+		}
+		return encoded
+	}
+
+	private func makeTzxReturnBlock() -> Data {
+		Data([0x27])
 	}
 }
