@@ -17,6 +17,28 @@ public enum ZXInputEvent: Sendable, Equatable, Codable {
 	case setKempston(ZXKempstonJoystickState)
 }
 
+public struct ZXStartupKeyboardInputReadiness: Sendable, Equatable {
+	public enum State: String, Sendable, Equatable {
+		case ready
+		case pendingInputQueue
+		case waitingForROMLoop
+		case waitingForSystemVariables
+		case waitingForEditorTerminator
+	}
+
+	public let state: State
+	public let programCounter: UInt16
+	public let pendingInputEventCount: Int
+	public let progPointer: UInt16
+	public let eLinePointer: UInt16
+	public let workspPointer: UInt16
+	public let editorTerminatorByte: UInt8
+
+	public var isReady: Bool {
+		state == .ready
+	}
+}
+
 public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	public let model: Model
 	public let processor: Z80
@@ -38,6 +60,14 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	private static let fastTapeLoadTrapAddresses: Set<UInt16> = [0x0556, 0x0562]
 	private static let fastTapeSaveTrapAddress: UInt16 = 0x04C2
 	private static let fastTapeLoadTrapCycles = 64
+	private static let romUpperBoundExclusive: UInt16 = 0x4000
+	private static let ramLowerBoundInclusive: UInt16 = 0x4000
+
+	private enum SpectrumSystemVariable {
+		static let prog: UInt16 = 0x5C53
+		static let eLine: UInt16 = 0x5C59
+		static let worksp: UInt16 = 0x5C61
+	}
 
 	public init(model: Model, romProvider: any ROMProvider = BundleROMProvider()) throws {
 		self.model = model
@@ -119,6 +149,50 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 		pendingInputEvents.append(event)
 	}
 
+	/// Reports whether startup keyboard automation can safely inject BASIC input.
+	///
+	/// This is intended for boot-time scripted input (for example auto-typing
+	/// `LOAD ""`), not for game-time controls.
+	public var startupKeyboardInputReadiness: ZXStartupKeyboardInputReadiness {
+		let programCounter = processor.registers.PC.value
+		let pendingInputEventCount = pendingInputEvents.count
+		let progPointer = readUInt16(at: SpectrumSystemVariable.prog)
+		let eLinePointer = readUInt16(at: SpectrumSystemVariable.eLine)
+		let workspPointer = readUInt16(at: SpectrumSystemVariable.worksp)
+		let editorTerminatorByte = memory.read(eLinePointer)
+
+		let state: ZXStartupKeyboardInputReadiness.State
+		if pendingInputEventCount > 0 {
+			state = .pendingInputQueue
+		}
+		else if programCounter >= Self.romUpperBoundExclusive {
+			state = .waitingForROMLoop
+		}
+		else if !isPlausibleEditorState(prog: progPointer, eLine: eLinePointer, worksp: workspPointer) {
+			state = .waitingForSystemVariables
+		}
+		else if editorTerminatorByte != 0x0D {
+			state = .waitingForEditorTerminator
+		}
+		else {
+			state = .ready
+		}
+
+		return ZXStartupKeyboardInputReadiness(
+			state: state,
+			programCounter: programCounter,
+			pendingInputEventCount: pendingInputEventCount,
+			progPointer: progPointer,
+			eLinePointer: eLinePointer,
+			workspPointer: workspPointer,
+			editorTerminatorByte: editorTerminatorByte
+		)
+	}
+
+	public var isStartupKeyboardInputReady: Bool {
+		startupKeyboardInputReadiness.isReady
+	}
+
 	/// Returns the next cycle budget for a host-driven 60Hz update tick.
 	///
 	/// This preserves fractional cycles across calls so 60 ticks represent
@@ -137,6 +211,28 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 		let result = try step(cycleBudget: requestedBudget)
 		host60HzCycleDebt += result.cyclesExecuted - idealBudget
 		return result
+	}
+
+	private func readUInt16(at address: UInt16) -> UInt16 {
+		let low = UInt16(memory.read(address))
+		let high = UInt16(memory.read(address &+ 1))
+		return low | (high << 8)
+	}
+
+	private func isPlausibleEditorState(prog: UInt16, eLine: UInt16, worksp: UInt16) -> Bool {
+		guard prog >= Self.ramLowerBoundInclusive else {
+			return false
+		}
+		guard eLine >= Self.ramLowerBoundInclusive else {
+			return false
+		}
+		guard worksp >= Self.ramLowerBoundInclusive else {
+			return false
+		}
+		guard prog <= eLine else {
+			return false
+		}
+		return eLine <= worksp
 	}
 
 	private func flushInputEvents() {
@@ -244,14 +340,13 @@ extension ZXSpectrum: ClockedMachine {
 
 		while cyclesUntilFrame <= 0 {
 			frameCounter &+= 1
-			if pendingFrame == nil {
-				pendingFrame = ZXVideoRenderer.render(
-					memory: memory,
-					frameIndex: frameCounter,
-					timestampCycles: totalCycles,
-					borderColor: borderColor
-				)
-			}
+			// Keep the most recent produced frame available for consumers.
+			pendingFrame = ZXVideoRenderer.render(
+				memory: memory,
+				frameIndex: frameCounter,
+				timestampCycles: totalCycles,
+				borderColor: borderColor
+			)
 			processor.requestMaskableInterrupt()
 			cyclesUntilFrame += model.cyclesPerFrame
 			producedFrame = true

@@ -10,6 +10,12 @@ import XCTest
 @testable import ZXSwift
 
 final class ZXSpectrumRuntimeTests: XCTestCase {
+	private enum SpectrumSystemVariable {
+		static let prog: UInt16 = 0x5C53
+		static let eLine: UInt16 = 0x5C59
+		static let worksp: UInt16 = 0x5C61
+	}
+
 	func testModelParsing() {
 		XCTAssertEqual(Model(argument: "16k"), .spectrum16K)
 		XCTAssertEqual(Model(argument: "48k"), .spectrum48K)
@@ -313,6 +319,47 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		_ = try machine.step(cycleBudget: 4)
 		let afterStep = machine.ports.read(0xFDFE)
 		XCTAssertEqual(afterStep & 0x01, 0x00)
+	}
+
+	func testStartupKeyboardInputReadinessRequiresEditorState() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+
+		let notReady = machine.startupKeyboardInputReadiness
+		XCTAssertFalse(notReady.isReady)
+		XCTAssertEqual(notReady.state, .waitingForSystemVariables)
+
+		machine.memory.write(value: UInt16(0x5CCB), to: SpectrumSystemVariable.prog)
+		machine.memory.write(value: UInt16(0x5CCD), to: SpectrumSystemVariable.eLine)
+		machine.memory.write(value: UInt16(0x5CCD), to: SpectrumSystemVariable.worksp)
+		machine.memory.write(0x5CCD, 0x0D)
+
+		let ready = machine.startupKeyboardInputReadiness
+		XCTAssertTrue(ready.isReady)
+		XCTAssertEqual(ready.state, .ready)
+	}
+
+	func testStartupKeyboardInputReadinessWaitsForQueuedInputToFlush() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+		machine.memory.write(value: UInt16(0x5CCB), to: SpectrumSystemVariable.prog)
+		machine.memory.write(value: UInt16(0x5CCD), to: SpectrumSystemVariable.eLine)
+		machine.memory.write(value: UInt16(0x5CCD), to: SpectrumSystemVariable.worksp)
+		machine.memory.write(0x5CCD, 0x0D)
+
+		XCTAssertTrue(machine.startupKeyboardInputReadiness.isReady)
+
+		machine.keyDown(.j)
+		let queued = machine.startupKeyboardInputReadiness
+		XCTAssertFalse(queued.isReady)
+		XCTAssertEqual(queued.state, .pendingInputQueue)
+
+		_ = try machine.step(cycleBudget: 4)
+		XCTAssertTrue(machine.startupKeyboardInputReadiness.isReady)
 	}
 
 	func testTAPImageParsesBlocks() throws {

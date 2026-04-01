@@ -9,6 +9,12 @@ Run the headless emulator:
 xcrun swift run ZXRun --model 48k --frames 2 --checkpoint-hash
 ```
 
+Instruction trace run:
+
+```bash
+xcrun swift run ZXRun --model 48k --cycles 256 --trace
+```
+
 Dump a frame and audio buffer:
 
 ```bash
@@ -25,6 +31,46 @@ Save and load machine snapshots:
 xcrun swift run ZXRun --model 48k --frames 2 --save-snapshot /tmp/zx.snap
 xcrun swift run ZXRun --model 48k --load-snapshot /tmp/zx.snap --frames 2 --repeat 2
 ```
+
+Run in interactive REPL mode:
+
+```bash
+xcrun swift run ZXRun --model 48k --interactive
+```
+
+Quick-load a TAP directly into memory (debug fallback when ROM keyboard/tape flow is unstable):
+
+```bash
+xcrun swift run ZXRun --model 48k --tap /path/to/game.tap --quick-load-tape --frames 120
+```
+
+Optional jump after quick-load:
+
+```bash
+xcrun swift run ZXRun --model 48k --tap /path/to/game.tap --quick-load-tape --quick-load-jump 0xF8D4 --frames 120
+```
+
+Generate a deterministic baseline tape (for ROM-loader regression checks):
+
+```bash
+python3 Scripts/generate-baseline-tap.py --output /tmp/baseline.tap
+xcrun swift run ZXRun --model 48k --tap /tmp/baseline.tap --auto-load-tape --frames 900
+```
+
+Interactive commands:
+
+- `status`
+- `stepf [count]`
+- `stepc <cycles>`
+- `setpc <address>`
+- `quickload`
+- `keydown <key>` / `keyup <key>` / `keytap <key> [frames]`
+- `joystick none|up|down|left|right|fire ...`
+- `saveframe <path>`
+- `loadtap <path>` / `savetap <path>`
+- `loadsnapshot <path>` / `savesnapshot <path>`
+- `hash`
+- `quit`
 
 ## Stack smoke check
 
