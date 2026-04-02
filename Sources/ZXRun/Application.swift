@@ -28,6 +28,9 @@ struct ZXRun: AsyncParsableCommand {
 	@Option(name: .long, help: "Optional path to a TAP or TZX tape file to insert before execution", transform: URL.init(fileURLWithPath:))
 	var tap: URL?
 
+	@Option(name: .long, help: "0-based option index for TZX Select (0x28) blocks")
+	var tzxSelectIndex: Int?
+
 	@ArgumentParser.Flag(name: .long, help: "Auto-type LOAD \"\" and ENTER during startup (requires --tap and frame-based execution)")
 	var autoLoadTape: Bool = false
 
@@ -103,6 +106,10 @@ struct ZXRun: AsyncParsableCommand {
 			guard FileManager.default.fileExists(atPath: loadSnapshot.path()) else {
 				throw ValidationError("Snapshot file does not exist: \(loadSnapshot.path())")
 			}
+		}
+
+		if let tzxSelectIndex, tzxSelectIndex < 0 {
+			throw ValidationError("--tzx-select-index must be zero or greater")
 		}
 
 		if autoLoadTape && tap == nil {
@@ -664,7 +671,11 @@ struct ZXRun: AsyncParsableCommand {
 		romProvider: any ROMProvider,
 		loadSnapshotPath: URL?
 	) throws -> ZXSpectrum {
-		let machine = try ZXSpectrum(model: selectedModel, romProvider: romProvider)
+		let machine = try ZXSpectrum(
+			model: selectedModel,
+			romProvider: romProvider,
+			tzxSelectChoicePolicy: tzxSelectChoicePolicy
+		)
 		if let loadSnapshotPath {
 			let snapshot = try readSnapshot(from: loadSnapshotPath)
 			try machine.restore(snapshot: snapshot)
@@ -678,6 +689,13 @@ struct ZXRun: AsyncParsableCommand {
 		}
 		machine.setKempstonState(parseJoystickState(joystick))
 		return machine
+	}
+
+	private var tzxSelectChoicePolicy: ZXTapeImage.TZXSelectChoicePolicy {
+		guard let tzxSelectIndex else {
+			return .firstOption
+		}
+		return .optionIndex(tzxSelectIndex)
 	}
 
 	private func writeFrame(_ frame: FrameBuffer<UInt32>, to url: URL) throws {

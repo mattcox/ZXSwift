@@ -17,6 +17,7 @@ struct ZXTapeSignalPlayer {
 		case directSample(sampleIndex: Int, totalSamples: Int)
 		case tone(remainingPulses: Int)
 		case pulseSequence(index: Int)
+		case signalEvent(index: Int)
 		case pause(remainingCycles: Int)
 		case completed
 	}
@@ -30,13 +31,15 @@ struct ZXTapeSignalPlayer {
 	private var phase: Phase = .idle
 	private var currentBlock: ZXTapeBlock?
 	private var cyclesUntilTransition: Int = 0
-	private var earHigh: Bool = true
+	private var earHigh: Bool = false
+	private var phaseOutputPrepared: Bool = false
 
 	mutating func reset() {
 		phase = .idle
 		currentBlock = nil
 		cyclesUntilTransition = 0
-		earHigh = true
+		earHigh = false
+		phaseOutputPrepared = false
 	}
 
 	mutating func advance(cycles: Int, currentBlock: ZXTapeBlock?) -> AdvanceResult {
@@ -55,7 +58,10 @@ struct ZXTapeSignalPlayer {
 				return AdvanceResult(earHigh: earHigh, cyclesConsumed: consumedCycles, blockCompleted: false)
 			}
 
-			applyOutputLevelForCurrentPhase()
+			if !phaseOutputPrepared {
+				applyOutputLevelForCurrentPhase()
+				phaseOutputPrepared = true
+			}
 			primeNextTransitionIfNeeded()
 
 			if remainingCycles <= 0 {
@@ -64,6 +70,7 @@ struct ZXTapeSignalPlayer {
 
 			guard cyclesUntilTransition > 0 else {
 				phase = .completed
+				phaseOutputPrepared = false
 				continue
 			}
 
@@ -90,6 +97,38 @@ struct ZXTapeSignalPlayer {
 		let currentBlock: ZXTapeBlock?
 		let cyclesUntilTransition: Int
 		let earHigh: Bool
+		let phaseOutputPrepared: Bool
+
+		private enum CodingKeys: String, CodingKey {
+			case phase
+			case currentBlock
+			case cyclesUntilTransition
+			case earHigh
+			case phaseOutputPrepared
+		}
+
+		init(
+			phase: Phase,
+			currentBlock: ZXTapeBlock?,
+			cyclesUntilTransition: Int,
+			earHigh: Bool,
+			phaseOutputPrepared: Bool
+		) {
+			self.phase = phase
+			self.currentBlock = currentBlock
+			self.cyclesUntilTransition = cyclesUntilTransition
+			self.earHigh = earHigh
+			self.phaseOutputPrepared = phaseOutputPrepared
+		}
+
+		init(from decoder: any Decoder) throws {
+			let container = try decoder.container(keyedBy: CodingKeys.self)
+			self.phase = try container.decode(Phase.self, forKey: .phase)
+			self.currentBlock = try container.decodeIfPresent(ZXTapeBlock.self, forKey: .currentBlock)
+			self.cyclesUntilTransition = try container.decode(Int.self, forKey: .cyclesUntilTransition)
+			self.earHigh = try container.decode(Bool.self, forKey: .earHigh)
+			self.phaseOutputPrepared = try container.decodeIfPresent(Bool.self, forKey: .phaseOutputPrepared) ?? false
+		}
 	}
 
 	func makeSnapshot() -> Snapshot {
@@ -97,7 +136,8 @@ struct ZXTapeSignalPlayer {
 			phase: phase,
 			currentBlock: currentBlock,
 			cyclesUntilTransition: cyclesUntilTransition,
-			earHigh: earHigh
+			earHigh: earHigh,
+			phaseOutputPrepared: phaseOutputPrepared
 		)
 	}
 
@@ -106,6 +146,7 @@ struct ZXTapeSignalPlayer {
 		currentBlock = snapshot.currentBlock
 		cyclesUntilTransition = max(0, snapshot.cyclesUntilTransition)
 		earHigh = snapshot.earHigh
+		phaseOutputPrepared = snapshot.phaseOutputPrepared
 	}
 
 	private mutating func synchronize(to nextBlock: ZXTapeBlock?) {
@@ -114,9 +155,12 @@ struct ZXTapeSignalPlayer {
 		}
 
 		currentBlock = nextBlock
-		earHigh = true
+		if let initialEarHigh = nextBlock?.initialEarHigh {
+			earHigh = initialEarHigh
+		}
 		phase = initialPhase(for: nextBlock)
 		cyclesUntilTransition = 0
+		phaseOutputPrepared = false
 		primeNextTransitionIfNeeded()
 	}
 
@@ -130,6 +174,7 @@ struct ZXTapeSignalPlayer {
 			iterationGuard += 1
 			if iterationGuard > 64 {
 				phase = .completed
+				phaseOutputPrepared = false
 				return
 			}
 
@@ -185,6 +230,11 @@ struct ZXTapeSignalPlayer {
 					return 0
 				}
 				return currentBlock.pulseSequence[index]
+			case .signalEvent(let index):
+				guard index >= 0 && index < currentBlock.signalEvents.count else {
+					return 0
+				}
+				return currentBlock.signalEvents[index].cycles
 			case .pause(let remainingCycles):
 				return max(remainingCycles, 0)
 		}
@@ -231,12 +281,19 @@ struct ZXTapeSignalPlayer {
 				}
 				return phaseAfterSignalBody(for: block)
 
+			case .eventSequence:
+				if !block.signalEvents.isEmpty {
+					return .signalEvent(index: 0)
+				}
+				return phaseAfterSignalBody(for: block)
+
 			case .pause:
 				return phaseAfterSignalBody(for: block)
 		}
 	}
 
 	private mutating func advancePhaseAfterTransition() {
+		phaseOutputPrepared = false
 		guard let currentBlock else {
 			phase = .idle
 			return
@@ -331,6 +388,15 @@ struct ZXTapeSignalPlayer {
 					phase = phaseAfterSignalBody(for: currentBlock)
 				}
 
+			case .signalEvent(let index):
+				let nextIndex = index + 1
+				if nextIndex < currentBlock.signalEvents.count {
+					phase = .signalEvent(index: nextIndex)
+				}
+				else {
+					phase = phaseAfterSignalBody(for: currentBlock)
+				}
+
 			case .pause:
 				phase = .completed
 		}
@@ -347,20 +413,43 @@ struct ZXTapeSignalPlayer {
 		switch phase {
 			case .dataPilot, .dataSyncFirst, .dataSyncSecond, .dataBit, .tone, .pulseSequence:
 				return true
-			case .idle, .pause, .completed, .directSample:
+			case .idle, .pause, .completed, .directSample, .signalEvent:
 				return false
 		}
 	}
 
 	private mutating func applyOutputLevelForCurrentPhase() {
-		guard case .directSample(let sampleIndex, _) = phase else {
-			return
-		}
-		guard let block = currentBlock else {
-			return
-		}
-		if let level = block.directSampleLevel(at: sampleIndex) {
-			earHigh = level
+		switch phase {
+			case .directSample(let sampleIndex, _):
+				guard let block = currentBlock else {
+					return
+				}
+				if let level = block.directSampleLevel(at: sampleIndex) {
+					earHigh = level
+				}
+			case .signalEvent(let index):
+				guard let block = currentBlock else {
+					return
+				}
+				guard index >= 0 && index < block.signalEvents.count else {
+					return
+				}
+				let event = block.signalEvents[index]
+				switch event.action {
+					case .keep:
+						break
+					case .toggle:
+						earHigh.toggle()
+					case .forceLow:
+						earHigh = false
+					case .forceHigh:
+						earHigh = true
+				}
+			case .pause:
+				// A non-zero pause drives the line low for its whole duration.
+				earHigh = false
+			default:
+				return
 		}
 	}
 }

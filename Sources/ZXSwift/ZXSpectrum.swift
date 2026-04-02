@@ -68,6 +68,7 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	private var pendingInputEvents: [ZXInputEvent] = []
 	private var host60HzCycleAccumulator: Int = 0
 	private var host60HzCycleDebt: Int = 0
+	public var tzxSelectChoicePolicy: ZXTapeImage.TZXSelectChoicePolicy
 
 	private static let fastTapeLoadTrapAddresses: Set<UInt16> = [0x0556, 0x0562]
 	private static let fastTapeLoadTrapCallSites: Set<UInt16> = [0x076E, 0x0802]
@@ -82,11 +83,16 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 		static let worksp: UInt16 = 0x5C61
 	}
 
-	public init(model: Model, romProvider: any ROMProvider = BundleROMProvider()) throws {
+	public init(
+		model: Model,
+		romProvider: any ROMProvider = BundleROMProvider(),
+		tzxSelectChoicePolicy: ZXTapeImage.TZXSelectChoicePolicy = .firstOption
+	) throws {
 		self.model = model
 		self.processor = Z80(clockRate: Measurement(value: Double(model.cpuClockHz), unit: .hertz))
 		self.ports = ZXIOBus()
 		self.cyclesUntilFrame = model.cyclesPerFrame
+		self.tzxSelectChoicePolicy = tzxSelectChoicePolicy
 
 		let rom = try romProvider.romData(for: model)
 		switch model {
@@ -126,7 +132,13 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	}
 
 	public func insertTape(data: Data) throws {
-		let tape = try ZXTapeImage(data: data)
+		let tape = try ZXTapeImage(
+			data: data,
+			tzxParsingOptions: .init(
+				stopTapeIf48K: model == .spectrum48K,
+				selectChoicePolicy: tzxSelectChoicePolicy
+			)
+		)
 		tapeDeck.insert(tape)
 		tapePlaybackActive = false
 		updateTapeEarInputSignal(forCycles: 0)

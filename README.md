@@ -9,6 +9,12 @@ Run the headless emulator:
 xcrun swift run ZXRun --model 48k --frames 2 --checkpoint-hash
 ```
 
+Choose a specific TZX Select-block option (0-based):
+
+```bash
+xcrun swift run ZXRun --model 48k --tap /path/to/game.tzx --tzx-select-index 1 --frames 600
+```
+
 Instruction trace run:
 
 ```bash
