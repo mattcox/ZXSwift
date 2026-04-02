@@ -15,6 +15,18 @@ Choose a specific TZX Select-block option (0-based):
 xcrun swift run ZXRun --model 48k --tap /path/to/game.tzx --tzx-select-index 1 --frames 600
 ```
 
+Disable fast ROM tape traps to exercise pure signal-level loading:
+
+```bash
+xcrun swift run ZXRun --model 48k --tap /path/to/game.tzx --disable-fast-tape-traps --frames 600
+```
+
+Explicit fast-trap policy (`automatic`, `enabled`, `disabled`):
+
+```bash
+xcrun swift run ZXRun --model 48k --tap /path/to/game.tzx --fast-tape-traps automatic --frames 600
+```
+
 Instruction trace run:
 
 ```bash

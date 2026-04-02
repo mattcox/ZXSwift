@@ -37,6 +37,12 @@ struct ZXRun: AsyncParsableCommand {
 	@ArgumentParser.Flag(name: .long, help: "Bypass keyboard entry and quick-load tape blocks directly into memory")
 	var quickLoadTape: Bool = false
 
+	@ArgumentParser.Flag(name: .long, help: "Disable ROM fast tape load/save traps and use signal-level tape playback only")
+	var disableFastTapeTraps: Bool = false
+
+	@Option(name: .long, help: "Fast tape trap policy: automatic, enabled, or disabled")
+	var fastTapeTraps: String?
+
 	@Option(name: .long, help: "Optional address to jump to after --quick-load-tape (hex 0xNNNN or decimal)")
 	var quickLoadJump: String?
 
@@ -118,6 +124,13 @@ struct ZXRun: AsyncParsableCommand {
 
 		if quickLoadTape && tap == nil {
 			throw ValidationError("--quick-load-tape requires --tap")
+		}
+
+		if let fastTapeTraps {
+			_ = try parseFastTapeTrapPolicy(fastTapeTraps)
+			if disableFastTapeTraps {
+				throw ValidationError("--disable-fast-tape-traps cannot be combined with --fast-tape-traps")
+			}
 		}
 
 		if autoLoadTape && cycles != nil {
@@ -676,6 +689,7 @@ struct ZXRun: AsyncParsableCommand {
 			romProvider: romProvider,
 			tzxSelectChoicePolicy: tzxSelectChoicePolicy
 		)
+		machine.fastTapeTrapPolicy = try resolvedFastTapeTrapPolicy()
 		if let loadSnapshotPath {
 			let snapshot = try readSnapshot(from: loadSnapshotPath)
 			try machine.restore(snapshot: snapshot)
@@ -828,6 +842,33 @@ struct ZXRun: AsyncParsableCommand {
 		}
 
 		return hasher.hexString
+	}
+
+	private func resolvedFastTapeTrapPolicy() throws -> ZXFastTapeTrapPolicy {
+		if disableFastTapeTraps {
+			return .disabled
+		}
+		if let fastTapeTraps {
+			return try parseFastTapeTrapPolicy(fastTapeTraps)
+		}
+		// Default CLI behavior prefers fidelity on mixed tapes while still
+		// allowing fast traps on fully ROM-compatible tape images.
+		return .automatic
+	}
+
+	private func parseFastTapeTrapPolicy(_ argument: String) throws -> ZXFastTapeTrapPolicy {
+		switch argument.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+			case "auto", "automatic":
+				return .automatic
+			case "enabled", "on", "true":
+				return .enabled
+			case "disabled", "off", "false":
+				return .disabled
+			default:
+				throw ValidationError(
+					"Unknown --fast-tape-traps value '\(argument)'. Use automatic, enabled, or disabled."
+				)
+		}
 	}
 
 	private func parseJoystickState(_ tokens: [String]) -> ZXKempstonJoystickState {

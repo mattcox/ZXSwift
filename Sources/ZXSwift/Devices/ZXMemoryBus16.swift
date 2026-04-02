@@ -15,20 +15,24 @@ import Z80
 struct ZXMemoryBus16: Z80CompatibleMemoryBus {
 	typealias Address = UInt16
 	typealias Value = UInt8
-	
+
+	var contentionTraceSink: (any ZXContentionTraceSink)?
+
 	private let rom: Data
 	private var ram: Data
-	
+
 	init(rom: Data) throws {
 		guard rom.count == (16 * 1024) else {
 			throw ZXError.invalidROMSize(model: .spectrum16K, expected: 16 * 1024, actual: rom.count)
 		}
-	
+
+		self.contentionTraceSink = nil
 		self.rom = rom
 		self.ram = Data(repeating: 0x00, count: 16 * 1024)
 	}
-	
+
 	mutating func write(_ address: UInt16, _ value: UInt8) {
+		contentionTraceSink?.recordMemoryWrite(address: address)
 		if address >= 0x0000 && address <= 0x3FFF {
 			// ROM is read-only; writes are ignored on real hardware.
 			return
@@ -41,8 +45,9 @@ struct ZXMemoryBus16: Z80CompatibleMemoryBus {
 			return
 		}
 	}
-	
+
 	func read(_ address: UInt16) -> UInt8 {
+		contentionTraceSink?.recordMemoryRead(address: address)
 		if address >= 0x0000 && address <= 0x3FFF {
 			return rom[Int(address)]
 		}

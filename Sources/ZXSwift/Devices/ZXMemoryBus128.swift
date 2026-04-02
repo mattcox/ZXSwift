@@ -14,6 +14,8 @@ struct ZXMemoryBus128: Z80CompatibleMemoryBus {
 	typealias Address = UInt16
 	typealias Value = UInt8
 
+	var contentionTraceSink: (any ZXContentionTraceSink)?
+
 	private let rom0: Data
 	private let rom1: Data
 	private var ramBanks: [Data]
@@ -28,6 +30,7 @@ struct ZXMemoryBus128: Z80CompatibleMemoryBus {
 			throw ZXError.invalidROMSize(model: .spectrum128k, expected: 32 * 1024, actual: rom.count)
 		}
 
+		self.contentionTraceSink = nil
 		self.rom0 = rom.subdata(in: 0..<(16 * 1024))
 		self.rom1 = rom.subdata(in: (16 * 1024)..<(32 * 1024))
 		self.ramBanks = Array(repeating: Data(repeating: 0x00, count: 16 * 1024), count: 8)
@@ -38,6 +41,7 @@ struct ZXMemoryBus128: Z80CompatibleMemoryBus {
 	}
 
 	mutating func write(_ address: UInt16, _ value: UInt8) {
+		contentionTraceSink?.recordMemoryWrite(address: address)
 		switch address {
 			case 0x0000...0x3FFF:
 				// ROM is read-only.
@@ -54,6 +58,7 @@ struct ZXMemoryBus128: Z80CompatibleMemoryBus {
 	}
 
 	func read(_ address: UInt16) -> UInt8 {
+		contentionTraceSink?.recordMemoryRead(address: address)
 		switch address {
 			case 0x0000...0x3FFF:
 				return (selectedROM == 0 ? rom0 : rom1)[Int(address)]
@@ -85,12 +90,25 @@ struct ZXMemoryBus128: Z80CompatibleMemoryBus {
 		shadowScreenBank
 	}
 
+	func currentHighRAMBank() -> Int {
+		selectedHighBank
+	}
+
+	func isCurrentHighRAMBankContended() -> Bool {
+		Self.isContendedRAMBank(selectedHighBank)
+	}
+
 	func readDisplayByte(at address: UInt16) -> UInt8 {
 		guard address >= 0x4000 && address <= 0x5AFF else {
 			return read(address)
 		}
 
 		return ramBanks[shadowScreenBank][Int(address - 0x4000)]
+	}
+
+	private static func isContendedRAMBank(_ bank: Int) -> Bool {
+		// Spectrum 128/+2 models contend odd-numbered banks.
+		(bank & 0x01) == 1
 	}
 }
 

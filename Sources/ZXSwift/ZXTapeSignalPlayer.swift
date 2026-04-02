@@ -92,6 +92,28 @@ struct ZXTapeSignalPlayer {
 		}
 	}
 
+	mutating func cyclesUntilNextTransition(currentBlock: ZXTapeBlock?) -> Int? {
+		synchronize(to: currentBlock)
+
+		switch phase {
+			case .idle, .completed:
+				return nil
+			default:
+				break
+		}
+
+		if !phaseOutputPrepared {
+			applyOutputLevelForCurrentPhase()
+			phaseOutputPrepared = true
+		}
+		primeNextTransitionIfNeeded()
+
+		guard cyclesUntilTransition > 0 else {
+			return nil
+		}
+		return cyclesUntilTransition
+	}
+
 	struct Snapshot: Sendable, Codable {
 		let phase: Phase
 		let currentBlock: ZXTapeBlock?

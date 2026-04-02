@@ -183,13 +183,20 @@ struct ZXIOBus: Z80CompatibleIOBus {
 	typealias Address = UInt16
 	typealias Value = UInt8
 
+	private final class RuntimeState {
+		var ulaReadCountSincePoll: UInt16 = 0
+	}
+
 	private var keyboardRows: [UInt8]
 	private var keyboardLookupByHighAddress: [UInt8]
 	private(set) var borderColor: UInt8
 	private var earInputHigh: Bool
 	private(set) var beeperHigh: Bool
+	private(set) var micOutputHigh: Bool
 	private var kempstonState: UInt8
 	private var pending128PagingValue: UInt8?
+	private var runtimeState: RuntimeState
+	var contentionTraceSink: (any ZXContentionTraceSink)?
 
 	init() {
 		self.keyboardRows = Array(repeating: 0x1F, count: 8)
@@ -197,12 +204,21 @@ struct ZXIOBus: Z80CompatibleIOBus {
 		self.borderColor = 0x00
 		self.earInputHigh = true
 		self.beeperHigh = false
+		self.micOutputHigh = false
 		self.kempstonState = 0x00
 		self.pending128PagingValue = nil
+		self.runtimeState = RuntimeState()
+		self.contentionTraceSink = nil
 		rebuildKeyboardLookup()
 	}
 
 	func read(_ address: UInt16) -> UInt8 {
+		contentionTraceSink?.recordPortRead(address: address)
+		if isULAPort(address) {
+			let next = Int(runtimeState.ulaReadCountSincePoll) + 1
+			runtimeState.ulaReadCountSincePoll = UInt16(min(next, Int(UInt16.max)))
+		}
+
 		if (address & 0x00FF) == 0x001F {
 			return kempstonState
 		}
@@ -225,6 +241,8 @@ struct ZXIOBus: Z80CompatibleIOBus {
 	}
 
 	mutating func write(_ address: UInt16, _ value: UInt8) {
+		contentionTraceSink?.recordPortWrite(address: address)
+
 		if is128PagingPort(address) {
 			pending128PagingValue = value
 			return
@@ -236,6 +254,7 @@ struct ZXIOBus: Z80CompatibleIOBus {
 
 		borderColor = value & 0x07
 		beeperHigh = (value & 0x10) != 0
+		micOutputHigh = (value & 0x08) != 0
 	}
 
 	mutating func setKey(_ key: ZXKey, pressed: Bool) {
@@ -270,6 +289,17 @@ struct ZXIOBus: Z80CompatibleIOBus {
 		return pending128PagingValue
 	}
 
+	mutating func consumeULAPortReadCount() -> Int {
+		defer {
+			runtimeState.ulaReadCountSincePoll = 0
+		}
+		return Int(runtimeState.ulaReadCountSincePoll)
+	}
+
+	var tapeOutputHigh: Bool {
+		micOutputHigh || beeperHigh
+	}
+
 	private func isULAPort(_ address: UInt16) -> Bool {
 		(address & 0x0001) == 0
 	}
@@ -297,8 +327,10 @@ extension ZXIOBus {
 		let borderColor: UInt8
 		let earInputHigh: Bool
 		let beeperHigh: Bool
+		let micOutputHigh: Bool
 		let kempstonState: UInt8
 		let pending128PagingValue: UInt8?
+		let ulaReadCountSincePoll: UInt16
 	}
 
 	func makeSnapshot() -> Snapshot {
@@ -307,8 +339,10 @@ extension ZXIOBus {
 			borderColor: borderColor,
 			earInputHigh: earInputHigh,
 			beeperHigh: beeperHigh,
+			micOutputHigh: micOutputHigh,
 			kempstonState: kempstonState,
-			pending128PagingValue: pending128PagingValue
+			pending128PagingValue: pending128PagingValue,
+			ulaReadCountSincePoll: runtimeState.ulaReadCountSincePoll
 		)
 	}
 
@@ -330,8 +364,10 @@ extension ZXIOBus {
 		borderColor = snapshot.borderColor & 0x07
 		earInputHigh = snapshot.earInputHigh
 		beeperHigh = snapshot.beeperHigh
+		micOutputHigh = snapshot.micOutputHigh
 		kempstonState = snapshot.kempstonState & 0x1F
 		pending128PagingValue = snapshot.pending128PagingValue
+		runtimeState.ulaReadCountSincePoll = snapshot.ulaReadCountSincePoll
 		rebuildKeyboardLookup()
 	}
 }
@@ -343,7 +379,9 @@ extension ZXIOBus: Resettable {
 		borderColor = 0x00
 		earInputHigh = true
 		beeperHigh = false
+		micOutputHigh = false
 		kempstonState = 0x00
 		pending128PagingValue = nil
+		runtimeState.ulaReadCountSincePoll = 0
 	}
 }

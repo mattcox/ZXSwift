@@ -48,6 +48,12 @@ public struct ZXTapeRuntimeDiagnostics: Sendable, Equatable, Codable {
 	public var lastTransferredBytes: UInt16 = 0
 }
 
+public enum ZXFastTapeTrapPolicy: String, Sendable, Equatable, Codable {
+	case automatic
+	case enabled
+	case disabled
+}
+
 public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	public let model: Model
 	public let processor: Z80
@@ -64,16 +70,28 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	private var tapeDeck = ZXTapeDeck()
 	private var tapeSignalPlayer = ZXTapeSignalPlayer()
 	private var tapePlaybackActive: Bool = false
+	private var tapeHasNonFastLoadBlocks: Bool = false
+	private var tapeReadActivityScore: Int = 0
 	private var tapeRuntimeDiagnostics = ZXTapeRuntimeDiagnostics()
 	private var pendingInputEvents: [ZXInputEvent] = []
 	private var host60HzCycleAccumulator: Int = 0
 	private var host60HzCycleDebt: Int = 0
+	private let instructionContentionTracer: ZXInstructionContentionTracer
 	public var tzxSelectChoicePolicy: ZXTapeImage.TZXSelectChoicePolicy
+	public var fastTapeTrapPolicy: ZXFastTapeTrapPolicy = .enabled
+	@available(*, deprecated, message: "Use fastTapeTrapPolicy instead.")
+	public var fastTapeTrapsEnabled: Bool {
+		get { fastTapeTrapPolicy == .enabled }
+		set { fastTapeTrapPolicy = newValue ? .enabled : .disabled }
+	}
 
 	private static let fastTapeLoadTrapAddresses: Set<UInt16> = [0x0556, 0x0562]
 	private static let fastTapeLoadTrapCallSites: Set<UInt16> = [0x076E, 0x0802]
 	private static let fastTapeSaveTrapAddress: UInt16 = 0x04C2
 	private static let fastTapeLoadTrapCycles = 64
+	private static let tapeReadActivityScorePerRead = 8
+	private static let tapeReadActivityDecayPerPoll = 3
+	private static let tapeReadActivityStartThreshold = 64
 	private static let romUpperBoundExclusive: UInt16 = 0x4000
 	private static let ramLowerBoundInclusive: UInt16 = 0x4000
 
@@ -92,6 +110,7 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 		self.processor = Z80(clockRate: Measurement(value: Double(model.cpuClockHz), unit: .hertz))
 		self.ports = ZXIOBus()
 		self.cyclesUntilFrame = model.cyclesPerFrame
+		self.instructionContentionTracer = ZXInstructionContentionTracer(model: model)
 		self.tzxSelectChoicePolicy = tzxSelectChoicePolicy
 
 		let rom = try romProvider.romData(for: model)
@@ -103,6 +122,8 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 			case .spectrum128k:
 				self.memory = try ZXMemoryBus128(rom: rom)
 		}
+
+		attachContentionTraceSink()
 	}
 
 	public func consumeFrameIfReady() -> FrameBuffer<UInt32>? {
@@ -139,12 +160,14 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 				selectChoicePolicy: tzxSelectChoicePolicy
 			)
 		)
+		tapeHasNonFastLoadBlocks = tape.blocks.contains(where: { !$0.isFastLoadTrapCompatible })
 		tapeDeck.insert(tape)
 		tapePlaybackActive = false
 		updateTapeEarInputSignal(forCycles: 0)
 	}
 
 	public func insertTape(_ tape: ZXTapeImage) {
+		tapeHasNonFastLoadBlocks = tape.blocks.contains(where: { !$0.isFastLoadTrapCompatible })
 		tapeDeck.insert(tape)
 		tapePlaybackActive = false
 		updateTapeEarInputSignal(forCycles: 0)
@@ -153,6 +176,7 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	public func ejectTape() {
 		tapeDeck.eject()
 		tapePlaybackActive = false
+		tapeHasNonFastLoadBlocks = false
 		updateTapeEarInputSignal(forCycles: 0)
 	}
 
@@ -301,6 +325,42 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 		mutate(&io)
 		ports = io
 	}
+
+	private var areFastTapeTrapsActive: Bool {
+		switch fastTapeTrapPolicy {
+			case .automatic:
+				return !tapeHasNonFastLoadBlocks
+			case .enabled:
+				return true
+			case .disabled:
+				return false
+		}
+	}
+
+	private func attachContentionTraceSink() {
+		switch model {
+			case .spectrum16K:
+				if var memory16 = memory as? ZXMemoryBus16 {
+					memory16.contentionTraceSink = instructionContentionTracer
+					memory = memory16
+				}
+			case .spectrum48K:
+				if var memory48 = memory as? ZXMemoryBus48 {
+					memory48.contentionTraceSink = instructionContentionTracer
+					memory = memory48
+				}
+			case .spectrum128k:
+				if var memory128 = memory as? ZXMemoryBus128 {
+					memory128.contentionTraceSink = instructionContentionTracer
+					memory = memory128
+				}
+		}
+
+		if var io = ports as? ZXIOBus {
+			io.contentionTraceSink = instructionContentionTracer
+			ports = io
+		}
+	}
 }
 
 extension ZXSpectrum: ClockedMachine {
@@ -311,6 +371,7 @@ extension ZXSpectrum: ClockedMachine {
 			return MachineStepResult(cyclesExecuted: 0)
 		}
 
+		attachContentionTraceSink()
 		flushInputEvents()
 		updateTapeEarInputSignal(forCycles: 0)
 
@@ -320,38 +381,30 @@ extension ZXSpectrum: ClockedMachine {
 		generatedAudioSamples.reserveCapacity((cycleBudget * model.audioSampleRate / model.cpuClockHz) + 2)
 		while cyclesExecuted < cycleBudget {
 			updateTapePlaybackActivationIfNeeded()
+			let fastTapeTrapsActive = areFastTapeTrapsActive
 
-			if executeFastTapeSaveTrapIfNeeded() {
+			if fastTapeTrapsActive, executeFastTapeSaveTrapIfNeeded() {
 				let trapCycles = Self.fastTapeLoadTrapCycles
 				cyclesExecuted += trapCycles
-				totalCycles += UInt64(trapCycles)
-				appendAudioSamples(forCycles: trapCycles, into: &generatedAudioSamples)
-				updateTapeEarInputSignal(forCycles: trapCycles)
-				if advanceVideoClock(by: trapCycles) {
+				if advanceRuntimeClock(by: trapCycles, generatedAudioSamples: &generatedAudioSamples) {
 					interruptRequested = true
 				}
 				continue
 			}
 
-			if executeFastTapeLoadTrapIfNeeded() {
+			if fastTapeTrapsActive, executeFastTapeLoadTrapIfNeeded() {
 				let trapCycles = Self.fastTapeLoadTrapCycles
 				cyclesExecuted += trapCycles
-				totalCycles += UInt64(trapCycles)
-				appendAudioSamples(forCycles: trapCycles, into: &generatedAudioSamples)
-				updateTapeEarInputSignal(forCycles: trapCycles)
-				if advanceVideoClock(by: trapCycles) {
+				if advanceRuntimeClock(by: trapCycles, generatedAudioSamples: &generatedAudioSamples) {
 					interruptRequested = true
 				}
 				continue
 			}
 
-			let cycles = try processor.step(using: self)
+			let cycles = try stepCPUInstructionWithContention()
 			cyclesExecuted += cycles
-			totalCycles += UInt64(cycles)
-			appendAudioSamples(forCycles: cycles, into: &generatedAudioSamples)
-			updateTapeEarInputSignal(forCycles: cycles)
 			applyPending128PagingIfNeeded()
-			if advanceVideoClock(by: cycles) {
+			if advanceRuntimeClock(by: cycles, generatedAudioSamples: &generatedAudioSamples) {
 				interruptRequested = true
 			}
 		}
@@ -373,6 +426,67 @@ extension ZXSpectrum: ClockedMachine {
 			frameReady: pendingFrame != nil,
 			audioSamplesProduced: audioSamplesProduced
 		)
+	}
+
+	private func stepCPUInstructionWithContention() throws -> Int {
+		let frameCycle = Int(totalCycles % UInt64(model.cyclesPerFrame))
+		let highBankContended = isCurrent128HighBankContended()
+		instructionContentionTracer.beginInstruction(
+			frameCycle: frameCycle,
+			highBankContended: highBankContended
+		)
+
+		let baseCycles = try processor.step(using: self)
+		let contentionCycles = instructionContentionTracer.contentionCycles(baseCycles: baseCycles)
+		return baseCycles + contentionCycles
+	}
+
+	private func isCurrent128HighBankContended() -> Bool {
+		guard model == .spectrum128k else {
+			return false
+		}
+		guard let memory128 = memory as? ZXMemoryBus128 else {
+			return false
+		}
+		return memory128.isCurrentHighRAMBankContended()
+	}
+
+	private func advanceRuntimeClock(by cycles: Int, generatedAudioSamples: inout [Int16]) -> Bool {
+		guard cycles > 0 else {
+			return false
+		}
+
+		var remainingCycles = cycles
+		var interruptRequested = false
+
+		while remainingCycles > 0 {
+			let frameBoundaryCycles = max(1, cyclesUntilFrame)
+			let tapeBoundaryCycles = nextTapeTransitionDeadlineCycles()
+			let chunk = max(1, min(remainingCycles, min(frameBoundaryCycles, tapeBoundaryCycles)))
+
+			appendAudioSamples(forCycles: chunk, into: &generatedAudioSamples)
+			updateTapeEarInputSignal(forCycles: chunk)
+			totalCycles &+= UInt64(chunk)
+			if advanceVideoClock(by: chunk) {
+				interruptRequested = true
+			}
+			remainingCycles -= chunk
+		}
+
+		return interruptRequested
+	}
+
+	private func nextTapeTransitionDeadlineCycles() -> Int {
+		guard tapePlaybackActive else {
+			return Int.max
+		}
+		guard let currentBlock = tapeDeck.currentBlock else {
+			return Int.max
+		}
+		guard let cycles = tapeSignalPlayer.cyclesUntilNextTransition(currentBlock: currentBlock) else {
+			return Int.max
+		}
+		return max(1, cycles)
 	}
 
 	private func advanceVideoClock(by cycles: Int) -> Bool {
@@ -426,6 +540,12 @@ extension ZXSpectrum: ClockedMachine {
 		guard trapsAtLoadEntry || trapsAtCallSite else {
 			return false
 		}
+		if fastTapeTrapPolicy == .automatic,
+			trapsAtLoadEntry,
+			!isAutomaticFastLoadEntryTrapAllowed(stackPointer: trapContext.stackPointer)
+		{
+			return false
+		}
 		tapeRuntimeDiagnostics.fastLoadTrapHits &+= 1
 		tapeRuntimeDiagnostics.lastTrapProgramCounter = programCounter
 
@@ -433,6 +553,7 @@ extension ZXSpectrum: ClockedMachine {
 			return false
 		}
 		tapeRuntimeDiagnostics.fastLoadTrapConsumedBlocks &+= 1
+		armSignalPlaybackForFollowingNonFastBlockIfNeeded()
 		updateTapeEarInputSignal(forCycles: 0)
 
 		let expectedFlag = trapContext.expectedFlag
@@ -485,6 +606,26 @@ extension ZXSpectrum: ClockedMachine {
 		return true
 	}
 
+	private func isAutomaticFastLoadEntryTrapAllowed(stackPointer: UInt16) -> Bool {
+		let returnAddress: UInt16 = memory.read(valueOfType: UInt16.self, from: stackPointer)
+		let callSite = returnAddress &- 3
+		return Self.fastTapeLoadTrapCallSites.contains(callSite)
+	}
+
+	private func armSignalPlaybackForFollowingNonFastBlockIfNeeded() {
+		guard !tapePlaybackActive else {
+			return
+		}
+		guard let nextBlock = tapeDeck.currentBlock else {
+			return
+		}
+		guard !nextBlock.isFastLoadTrapCompatible else {
+			return
+		}
+		tapeReadActivityScore = 0
+		tapePlaybackActive = true
+	}
+
 	private func executeFastTapeSaveTrapIfNeeded() -> Bool {
 		let trapContext = processor.makeTrapContext()
 		guard trapContext.programCounter == Self.fastTapeSaveTrapAddress else {
@@ -509,13 +650,27 @@ extension ZXSpectrum: ClockedMachine {
 	}
 
 	private func updateTapePlaybackActivationIfNeeded() {
-		guard !tapePlaybackActive else {
+		guard tapeDeck.remainingBlocks > 0 else {
+			tapeReadActivityScore = 0
 			return
 		}
 		guard let currentBlock = tapeDeck.currentBlock else {
+			tapeReadActivityScore = 0
 			return
 		}
-		guard !currentBlock.isFastLoadTrapCompatible else {
+		guard !tapePlaybackActive else {
+			return
+		}
+		guard !currentBlock.isFastLoadTrapCompatible || !areFastTapeTrapsActive else {
+			tapeReadActivityScore = 0
+			return
+		}
+
+		pollTapeReadActivity()
+
+		if tapeReadActivityScore >= Self.tapeReadActivityStartThreshold {
+			tapeReadActivityScore = 0
+			tapePlaybackActive = true
 			return
 		}
 
@@ -524,7 +679,29 @@ extension ZXSpectrum: ClockedMachine {
 			|| Self.fastTapeLoadTrapCallSites.contains(programCounter)
 			|| programCounter == Self.fastTapeSaveTrapAddress
 		{
+			tapeReadActivityScore = 0
 			tapePlaybackActive = true
+		}
+	}
+
+	private func pollTapeReadActivity() {
+		guard var io = ports as? ZXIOBus else {
+			return
+		}
+
+		let ulaReads = io.consumeULAPortReadCount()
+		let tapeOutputHigh = io.tapeOutputHigh
+		ports = io
+
+		if ulaReads > 0 {
+			tapeReadActivityScore += ulaReads * Self.tapeReadActivityScorePerRead
+		}
+		else {
+			tapeReadActivityScore = max(0, tapeReadActivityScore - Self.tapeReadActivityDecayPerPoll)
+		}
+
+		if tapeOutputHigh {
+			tapeReadActivityScore += Self.tapeReadActivityScorePerRead
 		}
 	}
 
@@ -555,11 +732,13 @@ extension ZXSpectrum: ClockedMachine {
 			_ = tapeDeck.consumeNextBlock()
 			if let nextBlock = tapeDeck.currentBlock, nextBlock.isFastLoadTrapCompatible {
 				tapePlaybackActive = false
+				tapeReadActivityScore = 0
 				break
 			}
 		}
 		if tapeDeck.remainingBlocks == 0 {
 			tapePlaybackActive = false
+			tapeReadActivityScore = 0
 		}
 
 		mutateIOBus { bus in
@@ -617,6 +796,8 @@ extension ZXSpectrum: Resettable {
 		tapeDeck.eject()
 		tapeSignalPlayer.reset()
 		tapePlaybackActive = false
+		tapeHasNonFastLoadBlocks = false
+		tapeReadActivityScore = 0
 		tapeRuntimeDiagnostics = ZXTapeRuntimeDiagnostics()
 		pendingInputEvents.removeAll(keepingCapacity: false)
 		updateTapeEarInputSignal(forCycles: 0)
@@ -643,6 +824,8 @@ public extension ZXSpectrum {
 		let frameCounter: UInt64
 		let host60HzCycleAccumulator: Int
 		let host60HzCycleDebt: Int
+		let tapeReadActivityScore: Int?
+		let fastTapeTrapPolicy: ZXFastTapeTrapPolicy?
 		let tapeDeckSnapshot: ZXTapeDeck.Snapshot
 		let tapeSignalPlayerSnapshot: ZXTapeSignalPlayer.Snapshot
 		let tapePlaybackActive: Bool
@@ -670,6 +853,8 @@ extension ZXSpectrum: SnapshotCodableMachine {
 			frameCounter: frameCounter,
 			host60HzCycleAccumulator: host60HzCycleAccumulator,
 			host60HzCycleDebt: host60HzCycleDebt,
+			tapeReadActivityScore: tapeReadActivityScore,
+			fastTapeTrapPolicy: fastTapeTrapPolicy,
 			tapeDeckSnapshot: tapeDeck.makeSnapshot(),
 			tapeSignalPlayerSnapshot: tapeSignalPlayer.makeSnapshot(),
 			tapePlaybackActive: tapePlaybackActive,
@@ -704,7 +889,10 @@ extension ZXSpectrum: SnapshotCodableMachine {
 		frameCounter = snapshot.frameCounter
 		host60HzCycleAccumulator = snapshot.host60HzCycleAccumulator
 		host60HzCycleDebt = snapshot.host60HzCycleDebt
+		tapeReadActivityScore = snapshot.tapeReadActivityScore ?? 0
+		fastTapeTrapPolicy = snapshot.fastTapeTrapPolicy ?? .enabled
 		try tapeDeck.restore(snapshot: snapshot.tapeDeckSnapshot)
+		tapeHasNonFastLoadBlocks = snapshot.tapeDeckSnapshot.blocks.contains(where: { !$0.isFastLoadTrapCompatible })
 		tapeSignalPlayer.restore(snapshot: snapshot.tapeSignalPlayerSnapshot)
 		tapePlaybackActive = snapshot.tapePlaybackActive
 		tapeRuntimeDiagnostics = snapshot.tapeRuntimeDiagnostics

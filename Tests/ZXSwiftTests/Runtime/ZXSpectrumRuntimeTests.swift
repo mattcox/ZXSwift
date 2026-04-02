@@ -128,6 +128,84 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertEqual(machine.totalCycles, UInt64(result.cyclesExecuted))
 	}
 
+	func testSpectrum48AddsContentionCyclesForScreenRAMAccesses() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: makeRepeatedLDANNROM(address: 0x4000)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+
+		// LD A,(0x4000) is 13 cycles nominal. Stop so next instruction's memory
+		// read lands exactly at t-state 14,336 (contention window start).
+		_ = try machine.step(cycleBudget: 14_326)
+
+		let result = try machine.step(cycleBudget: 1)
+		XCTAssertGreaterThan(result.cyclesExecuted, 13)
+	}
+
+	func testSpectrum16DoesNotAddContentionCycles() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum16K: makeRepeatedLDANNROM(address: 0x4000)
+		])
+		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+
+		_ = try machine.step(cycleBudget: 14_326)
+
+		let result = try machine.step(cycleBudget: 1)
+		XCTAssertEqual(result.cyclesExecuted, 13)
+	}
+
+	func testSpectrum128AddsContentionCyclesForContendedHighBankAccess() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum128k: makeJumpROM(target: 0x8000, romSize: 32 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
+		load128HighBankProbeLoop(machine: machine)
+
+		machine.ports.write(0x7FFD, 0x01) // Map contended bank 1 into 0xC000-0xFFFF.
+		_ = try machine.step(cycleBudget: 1)
+		_ = try machine.step(cycleBudget: 14_300)
+		let maxCycles = try maxInstructionCycles(machine: machine, instructionCount: 256)
+		XCTAssertGreaterThan(maxCycles, 13)
+	}
+
+	func testSpectrum128DoesNotAddContentionCyclesForUncontendedHighBankAccess() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum128k: makeJumpROM(target: 0x8000, romSize: 32 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
+		load128HighBankProbeLoop(machine: machine)
+
+		machine.ports.write(0x7FFD, 0x00) // Map uncontended bank 0 into 0xC000-0xFFFF.
+		_ = try machine.step(cycleBudget: 1)
+		_ = try machine.step(cycleBudget: 14_300)
+		let maxCycles = try maxInstructionCycles(machine: machine, instructionCount: 256)
+		XCTAssertEqual(maxCycles, 13)
+	}
+
+	func testSpectrum128ContendedHighBytePortAccessAddsMoreDelayWhenHighBankIsContended() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum128k: makeJumpROM(target: 0x8000, romSize: 32 * 1024)
+		])
+
+		let contendedMachine = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
+		let uncontendedMachine = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
+		load128PortProbeLoop(machine: contendedMachine)
+		load128PortProbeLoop(machine: uncontendedMachine)
+
+		contendedMachine.ports.write(0x7FFD, 0x01) // odd bank -> high-byte C0..FF is contended
+		uncontendedMachine.ports.write(0x7FFD, 0x00) // even bank -> high-byte C0..FF is not contended
+
+		_ = try contendedMachine.step(cycleBudget: 1)
+		_ = try uncontendedMachine.step(cycleBudget: 1)
+		_ = try contendedMachine.step(cycleBudget: 14_300)
+		_ = try uncontendedMachine.step(cycleBudget: 14_300)
+
+		let instructionCount = 2_048
+		let contendedTotalCycles = try totalInstructionCycles(machine: contendedMachine, instructionCount: instructionCount)
+		let uncontendedTotalCycles = try totalInstructionCycles(machine: uncontendedMachine, instructionCount: instructionCount)
+		XCTAssertGreaterThan(contendedTotalCycles, uncontendedTotalCycles)
+	}
+
 	func testSpectrumProducesFrameAtFrameBoundary() throws {
 		let provider = StaticROMProvider(roms: [
 			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
@@ -1222,6 +1300,195 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		}
 	}
 
+	func testSpectrumFastTapeLoadTrapArmsPlaybackForFollowingNonFastBlock() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+
+		let fastPayload = Data([0x12, 0x34, 0x56, 0x78])
+		let tzxData = makeTzxImage(blocks: [
+			makeTzxStandardSpeedBlock(flag: 0xFF, payload: fastPayload, pauseMilliseconds: 1_000),
+			makeTzxPureToneBlock(pulseCycles: 64, pulseCount: 16)
+		])
+		try machine.insertTape(data: tzxData)
+
+		machine.processor.installTrapContext(
+			.init(
+				programCounter: 0x0556,
+				stackPointer: 0x9000,
+				expectedFlag: 0xFF,
+				destinationAddress: 0xA200,
+				requestedLength: UInt16(fastPayload.count),
+				carrySet: true
+			)
+		)
+		machine.memory.write(value: UInt16(0xA123), to: 0x9000)
+
+		_ = try machine.step(cycleBudget: 64)
+		XCTAssertEqual(machine.processor.registers.PC.value, 0xA123)
+		XCTAssertEqual(machine.remainingTapeBlocks, 1)
+
+		var observedEarStates = Set<UInt8>()
+		for _ in 0..<256 {
+			_ = try machine.step(cycleBudget: 32)
+			observedEarStates.insert(machine.ports.read(0x00FE) & 0x40)
+			if observedEarStates.count > 1 {
+				break
+			}
+		}
+
+		XCTAssertEqual(observedEarStates, [0x00, 0x40])
+	}
+
+	func testSpectrumAutomaticFastTapeTrapPolicyUsesTrapsForFastCompatibleTape() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		machine.fastTapeTrapPolicy = .automatic
+
+		let payload = Data([0xC0, 0xDE, 0xF0, 0x0D])
+		try machine.insertTape(data: makeTapBlock(flag: 0xFF, payload: payload))
+
+		machine.processor.installTrapContext(
+			.init(
+				programCounter: 0x0802,
+				stackPointer: 0x9000,
+				expectedFlag: 0xFF,
+				destinationAddress: 0xA200,
+				requestedLength: UInt16(payload.count),
+				carrySet: true
+			)
+		)
+		machine.memory.write(value: UInt16(0x9ABC), to: 0x9000)
+
+		_ = try machine.step(cycleBudget: 64)
+
+		XCTAssertEqual(machine.processor.registers.PC.value, 0x0805)
+		XCTAssertEqual(machine.remainingTapeBlocks, 0)
+		XCTAssertEqual(machine.tapeDiagnostics.fastLoadTrapHits, 1)
+	}
+
+	func testSpectrumAutomaticFastTapeTrapPolicySkipsEntryTrapFromRAMCaller() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		machine.fastTapeTrapPolicy = .automatic
+
+		let payload = Data([0xAA, 0xBB, 0xCC, 0xDD])
+		try machine.insertTape(data: makeTapBlock(flag: 0xFF, payload: payload))
+
+		machine.processor.installTrapContext(
+			.init(
+				programCounter: 0x0556,
+				stackPointer: 0x9000,
+				expectedFlag: 0xFF,
+				destinationAddress: 0xA200,
+				requestedLength: UInt16(payload.count),
+				carrySet: true
+			)
+		)
+		// Simulate a caller in RAM/custom loader code.
+		machine.memory.write(value: UInt16(0x8003), to: 0x9000)
+
+		_ = try machine.step(cycleBudget: 64)
+
+		XCTAssertEqual(machine.tapeDiagnostics.fastLoadTrapHits, 0)
+		XCTAssertEqual(machine.remainingTapeBlocks, 1)
+	}
+
+	func testSpectrumAutomaticFastTapeTrapPolicyDisablesTrapsForMixedTape() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		machine.fastTapeTrapPolicy = .automatic
+
+		let tzxData = makeTzxImage(blocks: [
+			makeTzxStandardSpeedBlock(flag: 0xFF, payload: Data([0x01]), pauseMilliseconds: 1_000),
+			makeTzxPureToneBlock(pulseCycles: 64, pulseCount: 16)
+		])
+		try machine.insertTape(data: tzxData)
+
+		machine.processor.installTrapContext(
+			.init(
+				programCounter: 0x0556,
+				stackPointer: 0x9000,
+				expectedFlag: 0xFF,
+				destinationAddress: 0xA200,
+				requestedLength: 1,
+				carrySet: true
+			)
+		)
+		machine.memory.write(value: UInt16(0xA123), to: 0x9000)
+
+		_ = try machine.step(cycleBudget: 64)
+
+		XCTAssertEqual(machine.tapeDiagnostics.fastLoadTrapHits, 0)
+		XCTAssertNotEqual(machine.processor.registers.PC.value, 0xA123)
+		XCTAssertEqual(machine.remainingTapeBlocks, 2)
+	}
+
+	func testSpectrumStandardBlockPlaysViaSignalPathWhenFastTrapsDisabled() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		machine.fastTapeTrapPolicy = .disabled
+
+		let tzxData = makeTzxImage(blocks: [
+			makeTzxStandardSpeedBlock(flag: 0xFF, payload: Data([0x01]), pauseMilliseconds: 1_000)
+		])
+		try machine.insertTape(data: tzxData)
+		machine.processor.installTrapContext(
+			.init(
+				programCounter: 0x0556,
+				stackPointer: 0x9000,
+				expectedFlag: 0xFF,
+				destinationAddress: 0xA200,
+				requestedLength: 1,
+				carrySet: true
+			)
+		)
+
+		var observedEarStates = Set<UInt8>()
+		for _ in 0..<512 {
+			_ = try machine.step(cycleBudget: 32)
+			observedEarStates.insert(machine.ports.read(0x00FE) & 0x40)
+			if observedEarStates.count > 1 {
+				break
+			}
+		}
+
+		XCTAssertEqual(observedEarStates, [0x00, 0x40])
+		XCTAssertEqual(machine.remainingTapeBlocks, 1)
+		XCTAssertEqual(machine.tapeDiagnostics.fastLoadTrapHits, 0)
+	}
+
+	func testSpectrumSignalPlaybackStartsFromULAReadActivityWithoutTrapPC() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: makeInAFeLoopROM()
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		machine.fastTapeTrapPolicy = .disabled
+
+		let tzxData = makeTzxImage(blocks: [
+			makeTzxPureToneBlock(pulseCycles: 64, pulseCount: 16)
+		])
+		try machine.insertTape(data: tzxData)
+
+		for _ in 0..<512 {
+			_ = try machine.step(cycleBudget: 16)
+			if machine.remainingTapeBlocks == 0 {
+				break
+			}
+		}
+
+		XCTAssertEqual(machine.remainingTapeBlocks, 0)
+	}
+
 	func testSpectrumFastTapeSaveTrapCapturesDataBlock() throws {
 		let provider = StaticROMProvider(roms: [
 			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
@@ -1535,6 +1802,265 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertLessThan(machine.remainingTapeBlocks, 2)
 	}
 
+	func testTapeRegressionMatrixROMLoaderTAPMilestones() throws {
+		var rom = Data(repeating: 0x00, count: 16 * 1024)
+		// After fast-load trap returns to 0x0805, hold execution on a stable ROM loop.
+		rom[0x0805] = 0xC3 // JP 0x0805
+		rom[0x0806] = 0x05
+		rom[0x0807] = 0x08
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: rom
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		machine.fastTapeTrapPolicy = .enabled
+		try machine.insertTape(data: makeTapBlock(flag: 0xFF, payload: Data([0x10, 0x20, 0x30, 0x40])))
+		machine.processor.installTrapContext(
+			.init(
+				programCounter: 0x0802,
+				stackPointer: 0x9000,
+				expectedFlag: 0xFF,
+				destinationAddress: 0xA200,
+				requestedLength: 4,
+				carrySet: true
+			)
+		)
+
+		let observations = try captureTapeMilestones(
+			machine: machine,
+			hostFrames: [1, 4, 16]
+		)
+
+		assertTapeMilestones(
+			observations,
+			expected: [
+				1: .init(checkpointHash: "7810268CE9DF1C50", remainingBlocks: 0, fastLoadTrapHits: 1, fastSaveTrapHits: 0),
+				4: .init(checkpointHash: "1F8AFF0F454F5359", remainingBlocks: 0, fastLoadTrapHits: 1, fastSaveTrapHits: 0),
+				16: .init(checkpointHash: "BDC47B661D035F7C", remainingBlocks: 0, fastLoadTrapHits: 1, fastSaveTrapHits: 0)
+			]
+		)
+	}
+
+	func testTapeRegressionMatrixAutomaticMixedTZXMilestones() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		machine.fastTapeTrapPolicy = .automatic
+		try machine.insertTape(data: makeTzxImage(blocks: [
+			makeTzxStandardSpeedBlock(flag: 0xFF, payload: Data([0x01]), pauseMilliseconds: 1),
+			makeTzxPureToneBlock(pulseCycles: 64, pulseCount: 16)
+		]))
+		machine.processor.installTrapContext(
+			.init(
+				programCounter: 0x0802,
+				stackPointer: 0x9000,
+				expectedFlag: 0xFF,
+				destinationAddress: 0xA200,
+				requestedLength: 1,
+				carrySet: true
+			)
+		)
+
+		let observations = try captureTapeMilestones(
+			machine: machine,
+			hostFrames: [1, 4, 16]
+		)
+
+		assertTapeMilestones(
+			observations,
+			expected: [
+				1: .init(checkpointHash: "156CE5A0B45473A9", remainingBlocks: 2, fastLoadTrapHits: 0, fastSaveTrapHits: 0),
+				4: .init(checkpointHash: "FAA676844C165AB3", remainingBlocks: 2, fastLoadTrapHits: 0, fastSaveTrapHits: 0),
+				16: .init(checkpointHash: "022EA145924DF8FE", remainingBlocks: 2, fastLoadTrapHits: 0, fastSaveTrapHits: 0)
+			]
+		)
+	}
+
+	func testTapeRegressionMatrixTurboSignalTZXMilestones() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: makeInAFeLoopROM()
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		machine.fastTapeTrapPolicy = .automatic
+		try machine.insertTape(data: makeTzxImage(blocks: [
+			makeTzxTurboDataBlock(
+				data: Data([0xFF, 0x7F, 0x80]),
+				pilotPulseCycles: 8,
+				syncFirstPulseCycles: 8,
+				syncSecondPulseCycles: 8,
+				zeroBitPulseCycles: 8,
+				oneBitPulseCycles: 8,
+				pilotPulseCount: 2,
+				usedBitsInLastByte: 8,
+				pauseMilliseconds: 1
+			)
+		]))
+
+		let observations = try captureTapeMilestones(
+			machine: machine,
+			hostFrames: [1, 2, 8]
+		)
+
+		assertTapeMilestones(
+			observations,
+			expected: [
+				1: .init(checkpointHash: "9C8971CDE3377A72", remainingBlocks: 0, fastLoadTrapHits: 0, fastSaveTrapHits: 0),
+				2: .init(checkpointHash: "B809100F117EB754", remainingBlocks: 0, fastLoadTrapHits: 0, fastSaveTrapHits: 0),
+				8: .init(checkpointHash: "552AA5E7F3163AEA", remainingBlocks: 0, fastLoadTrapHits: 0, fastSaveTrapHits: 0)
+			]
+		)
+	}
+
+	func testTapeRegressionMatrixRejectsMalformedTapeFixture() {
+		let malformed = Data([0x10, 0xE8, 0x03, 0x04, 0x00, 0x00, 0x01]) // truncated standard-speed payload
+		XCTAssertThrowsError(try ZXTapeImage(data: malformed))
+	}
+
+	func testTapeRegressionMatrixExternalDizzyTZXMilestones() throws {
+		let shouldRun = ProcessInfo.processInfo.environment["ZXSWIFT_RUN_EXTERNAL_TAPE_MATRIX"] == "1"
+		guard shouldRun else {
+			throw XCTSkip("Set ZXSWIFT_RUN_EXTERNAL_TAPE_MATRIX=1 to run external fixture matrix tests.")
+		}
+
+		let explicitPath = ProcessInfo.processInfo.environment["ZXSWIFT_DIZZY_TZX_PATH"]
+		let fallbackPath = "/path/to/Dizzy.tzx"
+		let path = explicitPath ?? fallbackPath
+		guard FileManager.default.fileExists(atPath: path) else {
+			throw XCTSkip("External fixture not found at \(path)")
+		}
+
+		let tapeData = try Data(contentsOf: URL(fileURLWithPath: path))
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: BundleROMProvider())
+		machine.fastTapeTrapPolicy = .automatic
+		try machine.insertTape(data: tapeData)
+
+		try stepHostFrames(500, machine: machine)
+		try pressKey(.j, holdFrames: 12, releaseFrames: 180, machine: machine)
+		try pressKey(.space, holdFrames: 12, releaseFrames: 180, machine: machine)
+		try pressChord([.symbolShift, .p], holdFrames: 24, releaseFrames: 180, machine: machine)
+		try pressChord([.symbolShift, .p], holdFrames: 24, releaseFrames: 180, machine: machine)
+		machine.keyDown(.enter)
+		try stepHostFrames(2, machine: machine)
+		machine.keyUp(.enter)
+
+		let observations = try captureTapeMilestones(
+			machine: machine,
+			hostFrames: [900, 1500, 2200]
+		)
+
+		assertTapeMilestones(
+			observations,
+			expected: [
+				900: .init(checkpointHash: "881239515DD58CCA", remainingBlocks: 2, fastLoadTrapHits: 4, fastSaveTrapHits: 0),
+				1500: .init(checkpointHash: "BB8082057BBD5F19", remainingBlocks: 2, fastLoadTrapHits: 4, fastSaveTrapHits: 0),
+				2200: .init(checkpointHash: "61FB01AA75F8ED5C", remainingBlocks: 2, fastLoadTrapHits: 4, fastSaveTrapHits: 0)
+			]
+		)
+	}
+
+	private struct TapeMilestoneObservation: Equatable {
+		let checkpointHash: String
+		let remainingBlocks: Int
+		let fastLoadTrapHits: UInt64
+		let fastSaveTrapHits: UInt64
+	}
+
+	private func captureTapeMilestones(
+		machine: ZXSpectrum,
+		hostFrames: [Int]
+	) throws -> [Int: TapeMilestoneObservation] {
+		let targets = Array(Set(hostFrames)).sorted()
+		guard let maxFrame = targets.last else {
+			return [:]
+		}
+
+		var observations: [Int: TapeMilestoneObservation] = [:]
+		var targetIndex = 0
+		for frame in 1...maxFrame {
+			_ = try machine.stepHostFrame60Hz()
+			if targetIndex < targets.count, frame == targets[targetIndex] {
+				let tapeDiagnostics = machine.tapeDiagnostics
+				observations[frame] = TapeMilestoneObservation(
+					checkpointHash: checkpointHash(of: machine),
+					remainingBlocks: machine.remainingTapeBlocks,
+					fastLoadTrapHits: tapeDiagnostics.fastLoadTrapHits,
+					fastSaveTrapHits: tapeDiagnostics.fastSaveTrapHits
+				)
+
+				while targetIndex < targets.count, targets[targetIndex] == frame {
+					targetIndex += 1
+				}
+			}
+		}
+
+		return observations
+	}
+
+	private func assertTapeMilestones(
+		_ observations: [Int: TapeMilestoneObservation],
+		expected: [Int: TapeMilestoneObservation],
+		file: StaticString = #filePath,
+		line: UInt = #line
+	) {
+		let sortedFrames = Array(expected.keys).sorted()
+		for frame in sortedFrames {
+			guard let actual = observations[frame] else {
+				XCTFail("Missing observation for frame \(frame)", file: file, line: line)
+				continue
+			}
+			guard let expectedObservation = expected[frame] else {
+				XCTFail("Missing expectation for frame \(frame)", file: file, line: line)
+				continue
+			}
+
+			XCTAssertEqual(
+				actual,
+				expectedObservation,
+				"Frame \(frame) mismatch. Actual=\(actual) Expected=\(expectedObservation)",
+				file: file,
+				line: line
+			)
+		}
+	}
+
+	private func checkpointHash(of machine: ZXSpectrum) -> String {
+		var hash: UInt64 = 0xCBF29CE484222325
+
+		func add(_ value: UInt8) {
+			hash ^= UInt64(value)
+			hash &*= 0x00000100000001B3
+		}
+
+		func add(_ value: UInt16) {
+			add(UInt8(truncatingIfNeeded: value))
+			add(UInt8(truncatingIfNeeded: value >> 8))
+		}
+
+		func add(_ value: UInt64) {
+			for shift in stride(from: 0, through: 56, by: 8) {
+				add(UInt8(truncatingIfNeeded: value >> UInt64(shift)))
+			}
+		}
+
+		let registers = machine.processor.registers
+		add(machine.totalCycles)
+		add(registers.PC.value)
+		add(registers.SP.value)
+		add(registers.AF.value)
+		add(registers.BC.value)
+		add(registers.DE.value)
+		add(registers.HL.value)
+		add(registers.IX.value)
+		add(registers.IY.value)
+		add(machine.borderColor)
+		add(UInt16(clamping: machine.remainingTapeBlocks))
+		add(machine.tapeDiagnostics.fastLoadTrapHits)
+		add(machine.tapeDiagnostics.fastSaveTrapHits)
+		add(hashMemory(of: machine))
+
+		return String(format: "%016llX", hash)
+	}
+
 	private func runDeterministicScenario(model: Model, hostFrames: Int) throws -> MachineCheckpoint {
 		let machine = try ZXSpectrum(model: model, romProvider: BundleROMProvider())
 		for _ in 0..<hostFrames {
@@ -1554,6 +2080,76 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			borderColor: machine.borderColor,
 			memoryHash: hashMemory(of: machine)
 		)
+	}
+
+	private func makeRepeatedLDANNROM(address: UInt16, romSize: Int = 16 * 1024) -> Data {
+		var rom = Data(repeating: 0x00, count: romSize)
+		let instruction: [UInt8] = [0x3A, UInt8(address & 0x00FF), UInt8((address >> 8) & 0x00FF)] // LD A,(nn)
+		var offset = 0
+		while offset + instruction.count <= rom.count {
+			rom.replaceSubrange(offset..<(offset + instruction.count), with: instruction)
+			offset += instruction.count
+		}
+		return rom
+	}
+
+	private func makeJumpROM(target: UInt16, romSize: Int) -> Data {
+		var rom = Data(repeating: 0x00, count: romSize)
+		rom[0] = 0xC3 // JP nn
+		rom[1] = UInt8(target & 0x00FF)
+		rom[2] = UInt8((target >> 8) & 0x00FF)
+		return rom
+	}
+
+	private func makeInAFeLoopROM(romSize: Int = 16 * 1024) -> Data {
+		var rom = Data(repeating: 0x00, count: romSize)
+		rom[0] = 0xDB // IN A,(n)
+		rom[1] = 0xFE
+		rom[2] = 0xC3 // JP 0x0000
+		rom[3] = 0x00
+		rom[4] = 0x00
+		return rom
+	}
+
+	private func load128HighBankProbeLoop(machine: ZXSpectrum) {
+		// 0x8000: LD A,(0xC000)
+		machine.memory.write(0x8000, 0x3A)
+		machine.memory.write(0x8001, 0x00)
+		machine.memory.write(0x8002, 0xC0)
+		// 0x8003: JP 0x8000
+		machine.memory.write(0x8003, 0xC3)
+		machine.memory.write(0x8004, 0x00)
+		machine.memory.write(0x8005, 0x80)
+	}
+
+	private func load128PortProbeLoop(machine: ZXSpectrum) {
+		// 0x8000: LD A,0xC0   ; force port high byte into 0xC0..0xFF range
+		machine.memory.write(0x8000, 0x3E)
+		machine.memory.write(0x8001, 0xC0)
+		// 0x8002: IN A,(0xFF) ; odd low byte isolates high-byte contention path
+		machine.memory.write(0x8002, 0xDB)
+		machine.memory.write(0x8003, 0xFF)
+		// 0x8004: JP 0x8000
+		machine.memory.write(0x8004, 0xC3)
+		machine.memory.write(0x8005, 0x00)
+		machine.memory.write(0x8006, 0x80)
+	}
+
+	private func maxInstructionCycles(machine: ZXSpectrum, instructionCount: Int) throws -> Int {
+		var maxCycles = 0
+		for _ in 0..<instructionCount {
+			let result = try machine.step(cycleBudget: 1)
+			maxCycles = max(maxCycles, result.cyclesExecuted)
+		}
+		return maxCycles
+	}
+
+	private func totalInstructionCycles(machine: ZXSpectrum, instructionCount: Int) throws -> Int {
+		var total = 0
+		for _ in 0..<instructionCount {
+			total += try machine.step(cycleBudget: 1).cyclesExecuted
+		}
+		return total
 	}
 
 	private func stepHostFrames(_ count: Int, machine: ZXSpectrum) throws {
