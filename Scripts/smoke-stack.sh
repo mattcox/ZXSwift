@@ -33,6 +33,7 @@ run_in() {
 run_in "${EMULATORKIT_DIR}" "${SWIFT_BIN}" test
 run_in "${Z80_DIR}" "${SWIFT_BIN}" test
 run_in "${ZXSWIFT_DIR}" "${SWIFT_BIN}" test
+run_in "${ZXSWIFT_DIR}" bash Scripts/smoke-gameplay-replay.sh boot_j
 
 FRAME_PATH="${TMP_DIR}/frame.ppm"
 SNAPSHOT_PATH="${TMP_DIR}/state.snap"

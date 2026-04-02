@@ -91,6 +91,9 @@ struct ZXRun: AsyncParsableCommand {
 	@Option(name: .long, help: "Expected final checkpoint hash; command fails if actual hash differs")
 	var expectHash: String?
 
+	@Option(name: .long, parsing: .upToNextOption, help: "Expected video hash at host frame: <frame>:<hash>. Can be repeated.")
+	var expectFrameHash: [String] = []
+
 	@Option(name: [.customLong("repeat"), .long], help: "Run the same scenario multiple times and assert deterministic output")
 	var repeatCount: Int = 1
 
@@ -153,6 +156,10 @@ struct ZXRun: AsyncParsableCommand {
 			throw ValidationError("--input-movie requires --frames mode (do not pass --cycles)")
 		}
 
+		if !expectFrameHash.isEmpty && cycles != nil {
+			throw ValidationError("--expect-frame-hash requires --frames mode (do not pass --cycles)")
+		}
+
 		if trace && cycles != nil && dumpAudio != nil {
 			throw ValidationError("--dump-audio is not supported with --trace in --cycles mode")
 		}
@@ -201,10 +208,15 @@ struct ZXRun: AsyncParsableCommand {
 			if inputMovie != nil {
 				throw ValidationError("--interactive cannot be combined with --input-movie")
 			}
+			if !expectFrameHash.isEmpty {
+				throw ValidationError("--interactive cannot be combined with --expect-frame-hash")
+			}
 		}
 		else if recordInputMovie != nil {
 			throw ValidationError("--record-input-movie currently requires --interactive")
 		}
+
+		_ = try parseExpectedFrameHashMap()
 
 		for key in holdKey {
 			guard ZXKey(argument: key) != nil else {
@@ -247,24 +259,32 @@ struct ZXRun: AsyncParsableCommand {
 		}
 
 		let shouldComputeHash = checkpointHash || expectHash != nil || repeatCount > 1
+		let expectedFrameHashMap = try parseExpectedFrameHashMap()
 		var baseline: RunSummary?
 		for attempt in 1...repeatCount {
 			let summary = try runOnce(
 				selectedModel: selectedModel,
 				romProvider: provider,
 				computeHash: shouldComputeHash,
+				expectedFrameHashes: expectedFrameHashMap,
 				shouldDumpArtifacts: attempt == 1,
 				loadSnapshotPath: loadSnapshot,
 				saveSnapshotPath: saveSnapshot
 			)
 
 			if let baseline {
-				if summary.totalCycles != baseline.totalCycles || summary.programCounter != baseline.programCounter || summary.checkpointHash != baseline.checkpointHash {
+				if summary.totalCycles != baseline.totalCycles
+					|| summary.programCounter != baseline.programCounter
+					|| summary.checkpointHash != baseline.checkpointHash
+					|| summary.observedFrameHashes != baseline.observedFrameHashes
+				{
 					throw ValidationError(
 						"""
 						Non-deterministic run detected at iteration \(attempt).
 						expected cycles=\(baseline.totalCycles) pc=\(String(format: "%04X", baseline.programCounter)) hash=\(baseline.checkpointHash ?? "<none>")
+						expected frameHashes=\(formatFrameHashObservations(baseline.observedFrameHashes))
 						actual   cycles=\(summary.totalCycles) pc=\(String(format: "%04X", summary.programCounter)) hash=\(summary.checkpointHash ?? "<none>")
+						actual   frameHashes=\(formatFrameHashObservations(summary.observedFrameHashes))
 						"""
 					)
 				}
@@ -587,6 +607,7 @@ struct ZXRun: AsyncParsableCommand {
 		let totalCycles: Int
 		let programCounter: UInt16
 		let checkpointHash: String?
+		let observedFrameHashes: [Int: String]
 	}
 
 	private struct InputMovieFile: Codable {
@@ -789,6 +810,7 @@ struct ZXRun: AsyncParsableCommand {
 		selectedModel: Model,
 		romProvider: any ROMProvider,
 		computeHash: Bool,
+		expectedFrameHashes: [Int: String],
 		shouldDumpArtifacts: Bool,
 		loadSnapshotPath: URL?,
 		saveSnapshotPath: URL?
@@ -808,6 +830,10 @@ struct ZXRun: AsyncParsableCommand {
 		var autoLoadFallbackApplied = false
 		var autoLoadSequencer = AutoLoadKeyboardSequencer()
 		var loaderStartReached = false
+		let shouldObserveFrameHashes = !expectedFrameHashes.isEmpty
+		var latestVideoFrameHash: String?
+		var observedFrameHashes: [Int: String] = [:]
+		var lastExecutedHostFrame = 0
 		let replayMovie = try loadInputMovieReplay()
 		if let cycles {
 			if trace {
@@ -847,6 +873,7 @@ struct ZXRun: AsyncParsableCommand {
 		else {
 			let frameCount = frames ?? 1
 			for frame in 1...frameCount {
+				lastExecutedHostFrame = frame
 				replayMovie.apply(frame: frame, to: machine)
 				if autoLoadTape {
 					autoLoadSequencer.applyIfReady(frame: frame, machine: machine)
@@ -854,8 +881,13 @@ struct ZXRun: AsyncParsableCommand {
 
 				let result = try machine.stepHostFrame60Hz()
 				totalCycles += result.cyclesExecuted
-				if shouldDumpArtifacts, let produced = machine.consumeFrameIfReady() {
-					latestFrame = produced
+				if (shouldDumpArtifacts || shouldObserveFrameHashes), let produced = machine.consumeFrameIfReady() {
+					if shouldDumpArtifacts {
+						latestFrame = produced
+					}
+					if shouldObserveFrameHashes {
+						latestVideoFrameHash = frameHashString(for: produced)
+					}
 				}
 				if shouldDumpArtifacts, dumpAudio != nil, let audio = machine.consumeAudioIfReady() {
 					capturedAudioSampleRate = audio.sampleRate
@@ -863,6 +895,19 @@ struct ZXRun: AsyncParsableCommand {
 				}
 				if trace {
 					print("frame \(frame): +\(result.cyclesExecuted) cycles (total \(totalCycles))")
+				}
+				if let expectedFrameHash = expectedFrameHashes[frame] {
+					guard let actualFrameHash = latestVideoFrameHash else {
+						throw ValidationError(
+							"Frame hash check failed at frame \(frame): no video frame has been produced yet."
+						)
+					}
+					observedFrameHashes[frame] = actualFrameHash
+					guard actualFrameHash == expectedFrameHash else {
+						throw ValidationError(
+							"Frame hash mismatch at frame \(frame). expected=\(expectedFrameHash) actual=\(actualFrameHash)"
+						)
+					}
 				}
 
 				loaderStartReached = try applyAutoLoadQuickFallbackIfNeeded(
@@ -876,6 +921,16 @@ struct ZXRun: AsyncParsableCommand {
 					print("Auto-load: reached inferred loader entry; frame run stopped early.")
 					break
 				}
+			}
+		}
+
+		if shouldObserveFrameHashes {
+			let missingFrames = expectedFrameHashes.keys.sorted().filter { observedFrameHashes[$0] == nil }
+			if !missingFrames.isEmpty {
+				let formatted = missingFrames.map(String.init).joined(separator: ",")
+				throw ValidationError(
+					"Missing frame hash checkpoints for frame(s): \(formatted). Last executed host frame: \(lastExecutedHostFrame)."
+				)
 			}
 		}
 
@@ -918,7 +973,8 @@ struct ZXRun: AsyncParsableCommand {
 		return RunSummary(
 			totalCycles: totalCycles,
 			programCounter: machine.processor.registers.PC.value,
-			checkpointHash: hash
+			checkpointHash: hash,
+			observedFrameHashes: observedFrameHashes
 		)
 	}
 
@@ -1112,6 +1168,72 @@ struct ZXRun: AsyncParsableCommand {
 					"Unknown --fast-tape-traps value '\(argument)'. Use automatic, enabled, or disabled."
 				)
 		}
+	}
+
+	private func parseExpectedFrameHashMap() throws -> [Int: String] {
+		var parsed: [Int: String] = [:]
+		for token in expectFrameHash {
+			guard let separator = token.firstIndex(of: ":") else {
+				throw ValidationError(
+					"Invalid --expect-frame-hash value '\(token)'. Use <frame>:<hash>."
+				)
+			}
+			let frameRaw = String(token[..<separator])
+			let hashRaw = String(token[token.index(after: separator)...])
+				.trimmingCharacters(in: .whitespacesAndNewlines)
+				.uppercased()
+
+			guard let frame = Int(frameRaw), frame > 0 else {
+				throw ValidationError(
+					"Invalid frame in --expect-frame-hash '\(token)'. Frame must be a positive integer."
+				)
+			}
+			guard !hashRaw.isEmpty else {
+				throw ValidationError(
+					"Invalid hash in --expect-frame-hash '\(token)'. Hash must be non-empty."
+				)
+			}
+			let validHex = hashRaw.unicodeScalars.allSatisfy {
+				CharacterSet(charactersIn: "0123456789ABCDEF").contains($0)
+			}
+			guard validHex else {
+				throw ValidationError(
+					"Invalid hash in --expect-frame-hash '\(token)'. Hash must be hexadecimal."
+				)
+			}
+			guard parsed[frame] == nil else {
+				throw ValidationError(
+					"Duplicate --expect-frame-hash frame \(frame)."
+				)
+			}
+			parsed[frame] = hashRaw
+		}
+		return parsed
+	}
+
+	private func formatFrameHashObservations(_ observations: [Int: String]) -> String {
+		guard !observations.isEmpty else {
+			return "<none>"
+		}
+		return observations
+			.sorted { $0.key < $1.key }
+			.map { "\($0.key):\($0.value)" }
+			.joined(separator: ",")
+	}
+
+	private func frameHashString(for frame: FrameBuffer<UInt32>) -> String {
+		var hasher = FNV1a64()
+		hasher.update(byte: UInt8(truncatingIfNeeded: frame.width))
+		hasher.update(byte: UInt8(truncatingIfNeeded: frame.width >> 8))
+		hasher.update(byte: UInt8(truncatingIfNeeded: frame.height))
+		hasher.update(byte: UInt8(truncatingIfNeeded: frame.height >> 8))
+		for pixel in frame.pixels {
+			hasher.update(byte: UInt8(truncatingIfNeeded: pixel))
+			hasher.update(byte: UInt8(truncatingIfNeeded: pixel >> 8))
+			hasher.update(byte: UInt8(truncatingIfNeeded: pixel >> 16))
+			hasher.update(byte: UInt8(truncatingIfNeeded: pixel >> 24))
+		}
+		return hasher.hexString
 	}
 
 	private func loadInputMovieReplay() throws -> InputMovieReplay {

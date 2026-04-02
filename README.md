@@ -33,6 +33,17 @@ Replay a deterministic frame-indexed input movie:
 xcrun swift run ZXRun --model 48k --tap /path/to/game.tzx --frames 1200 --input-movie /path/to/movie.json --checkpoint-hash
 ```
 
+Assert milestone frame hashes during replay:
+
+```bash
+xcrun swift run ZXRun \
+  --model 48k \
+  --frames 1200 \
+  --input-movie /path/to/movie.json \
+  --expect-frame-hash 300:0123ABCD \
+  --expect-frame-hash 900:89DEF001
+```
+
 Record an interactive session to an input movie:
 
 ```bash
@@ -53,6 +64,20 @@ Input movie JSON format:
     { "frame": 300, "action": "clearAllKeys" }
   ]
 }
+```
+
+Gameplay replay smoke scenarios (fixtures + expected milestones):
+
+```bash
+./Scripts/smoke-gameplay-replay.sh boot_j
+./Scripts/smoke-gameplay-replay.sh dizzy_autoload
+```
+
+`dizzy_autoload` requires a local TZX path (`ZXSWIFT_DIZZY_TZX_PATH`), for example:
+
+```bash
+ZXSWIFT_DIZZY_TZX_PATH=/path/to/Dizzy.tzx \
+  ./Scripts/smoke-gameplay-replay.sh dizzy_autoload
 ```
 
 Instruction trace run:

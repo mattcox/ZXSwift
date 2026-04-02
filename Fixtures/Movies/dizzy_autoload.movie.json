@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "events": [
+    { "frame": 501, "action": "keyDown", "key": "j" },
+    { "frame": 513, "action": "keyUp", "key": "j" },
+    { "frame": 693, "action": "keyDown", "key": "space" },
+    { "frame": 705, "action": "keyUp", "key": "space" },
+    { "frame": 885, "action": "keysDown", "keys": ["symbol-shift", "p"] },
+    { "frame": 909, "action": "keysUp", "keys": ["symbol-shift", "p"] },
+    { "frame": 1089, "action": "keysDown", "keys": ["symbol-shift", "p"] },
+    { "frame": 1113, "action": "keysUp", "keys": ["symbol-shift", "p"] },
+    { "frame": 1293, "action": "keyDown", "key": "enter" },
+    { "frame": 1295, "action": "keyUp", "key": "enter" }
+  ]
+}

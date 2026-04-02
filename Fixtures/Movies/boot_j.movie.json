@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "events": [
+    { "frame": 10, "action": "keyDown", "key": "j" },
+    { "frame": 22, "action": "keyUp", "key": "j" }
+  ]
+}
