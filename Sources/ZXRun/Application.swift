@@ -70,6 +70,12 @@ struct ZXRun: AsyncParsableCommand {
 	@Option(name: .long, help: "Optional output path for writing a machine snapshot after execution", transform: URL.init(fileURLWithPath:))
 	var saveSnapshot: URL?
 
+	@Option(name: .long, help: "Optional path to a JSON input movie for deterministic frame-indexed replay", transform: URL.init(fileURLWithPath:))
+	var inputMovie: URL?
+
+	@Option(name: .long, help: "Optional output path for recording an interactive JSON input movie", transform: URL.init(fileURLWithPath:))
+	var recordInputMovie: URL?
+
 	@Option(name: .long, parsing: .upToNextOption, help: "ZX keys to hold for the whole run (e.g. --hold-key a --hold-key enter)")
 	var holdKey: [String] = []
 
@@ -114,6 +120,12 @@ struct ZXRun: AsyncParsableCommand {
 			}
 		}
 
+		if let inputMovie {
+			guard FileManager.default.fileExists(atPath: inputMovie.path()) else {
+				throw ValidationError("Input movie file does not exist: \(inputMovie.path())")
+			}
+		}
+
 		if let tzxSelectIndex, tzxSelectIndex < 0 {
 			throw ValidationError("--tzx-select-index must be zero or greater")
 		}
@@ -137,6 +149,10 @@ struct ZXRun: AsyncParsableCommand {
 			throw ValidationError("--auto-load-tape requires --frames mode (do not pass --cycles)")
 		}
 
+		if inputMovie != nil && cycles != nil {
+			throw ValidationError("--input-movie requires --frames mode (do not pass --cycles)")
+		}
+
 		if trace && cycles != nil && dumpAudio != nil {
 			throw ValidationError("--dump-audio is not supported with --trace in --cycles mode")
 		}
@@ -151,6 +167,10 @@ struct ZXRun: AsyncParsableCommand {
 
 		if repeatCount > 1 && (dumpFrame != nil || dumpAudio != nil || saveTap != nil || saveSnapshot != nil) {
 			throw ValidationError("--repeat cannot be combined with --dump-frame, --dump-audio, --save-tap, or --save-snapshot")
+		}
+
+		if repeatCount > 1 && recordInputMovie != nil {
+			throw ValidationError("--repeat cannot be combined with --record-input-movie")
 		}
 
 		if let cycles, cycles <= 0 {
@@ -178,6 +198,12 @@ struct ZXRun: AsyncParsableCommand {
 			if checkpointHash || expectHash != nil {
 				throw ValidationError("--interactive cannot be combined with --checkpoint-hash or --expect-hash")
 			}
+			if inputMovie != nil {
+				throw ValidationError("--interactive cannot be combined with --input-movie")
+			}
+		}
+		else if recordInputMovie != nil {
+			throw ValidationError("--record-input-movie currently requires --interactive")
 		}
 
 		for key in holdKey {
@@ -286,15 +312,33 @@ struct ZXRun: AsyncParsableCommand {
 		var autoLoadFallbackApplied = false
 		var autoLoadSequencer = AutoLoadKeyboardSequencer()
 		var loaderStartReached = false
+		var inputMovieRecorder = recordInputMovie.map { InputMovieRecorder(outputURL: $0) }
+
+		func enqueueInteractiveInput(_ event: ZXInputEvent) {
+			machine.enqueueInput(event)
+			inputMovieRecorder?.record(event, atFrame: hostFrameCounter + 1)
+		}
+
+		func writeInputMovieRecordingIfRequested() throws {
+			guard let inputMovieRecorder else {
+				return
+			}
+			try inputMovieRecorder.write()
+			print("Recorded input movie to \(inputMovieRecorder.outputURL.path()).")
+		}
 
 		print("ZXRun interactive mode")
 		print("Model: \(selectedModel.displayName)")
+		if let recordInputMovie {
+			print("Recording input movie: \(recordInputMovie.path())")
+		}
 		print("Type `help` for commands, `quit` to exit.")
 		printStatus(machine: machine)
 
 		while true {
 			FileHandle.standardOutput.write(Data("> ".utf8))
 			guard let line = readLine() else {
+				try writeInputMovieRecordingIfRequested()
 				print("\nExiting interactive mode.")
 				return
 			}
@@ -391,7 +435,7 @@ struct ZXRun: AsyncParsableCommand {
 						guard let key = ZXKey(argument: tokens[1]) else {
 							throw ValidationError("Unknown key '\(tokens[1])'.")
 						}
-						machine.keyDown(key)
+						enqueueInteractiveInput(.keyDown(key))
 						print("Queued key down: \(tokens[1]).")
 
 					case "keyup", "ku":
@@ -401,7 +445,7 @@ struct ZXRun: AsyncParsableCommand {
 						guard let key = ZXKey(argument: tokens[1]) else {
 							throw ValidationError("Unknown key '\(tokens[1])'.")
 						}
-						machine.keyUp(key)
+						enqueueInteractiveInput(.keyUp(key))
 						print("Queued key up: \(tokens[1]).")
 
 					case "keytap", "kt":
@@ -412,7 +456,7 @@ struct ZXRun: AsyncParsableCommand {
 							throw ValidationError("Unknown key '\(tokens[1])'.")
 						}
 						let heldFrames = try parsePositiveInt(optionalToken: tokens.dropFirst(2).first, defaultValue: 1, label: "held frame count")
-						machine.keyDown(key)
+						enqueueInteractiveInput(.keyDown(key))
 						for _ in 0..<heldFrames {
 							_ = try stepInteractiveHostFrame(
 								machine,
@@ -426,7 +470,7 @@ struct ZXRun: AsyncParsableCommand {
 								break
 							}
 						}
-						machine.keyUp(key)
+						enqueueInteractiveInput(.keyUp(key))
 						_ = try stepInteractiveHostFrame(
 							machine,
 							frameCounter: &hostFrameCounter,
@@ -438,7 +482,7 @@ struct ZXRun: AsyncParsableCommand {
 						print("Tapped key \(tokens[1]) for \(heldFrames) host frame(s).")
 
 					case "clearkeys", "keys-clear":
-						machine.clearAllKeys()
+						enqueueInteractiveInput(.clearAllKeys)
 						print("Queued clear-all-keys.")
 
 					case "joystick", "joy":
@@ -456,7 +500,7 @@ struct ZXRun: AsyncParsableCommand {
 							}
 							state = parsed
 						}
-						machine.setKempstonState(state)
+						enqueueInteractiveInput(.setKempston(state))
 						print("Set joystick state to 0x\(String(format: "%02X", state.rawValue)).")
 
 					case "saveframe", "frame-save":
@@ -525,6 +569,7 @@ struct ZXRun: AsyncParsableCommand {
 						print("CheckpointHash:\(checkpointHashString(for: machine))")
 
 					case "quit", "exit":
+						try writeInputMovieRecordingIfRequested()
 						print("Exiting interactive mode.")
 						return
 
@@ -542,6 +587,202 @@ struct ZXRun: AsyncParsableCommand {
 		let totalCycles: Int
 		let programCounter: UInt16
 		let checkpointHash: String?
+	}
+
+	private struct InputMovieFile: Codable {
+		let version: Int?
+		let events: [Event]
+
+		struct Event: Codable {
+			let frame: Int
+			let action: String
+			let key: String?
+			let keys: [String]?
+			let joystick: [String]?
+
+			init(
+				frame: Int,
+				action: String,
+				key: String? = nil,
+				keys: [String]? = nil,
+				joystick: [String]? = nil
+			) {
+				self.frame = frame
+				self.action = action
+				self.key = key
+				self.keys = keys
+				self.joystick = joystick
+			}
+		}
+	}
+
+	private struct InputMovieReplay {
+		static let empty = InputMovieReplay(eventsByFrame: [:])
+
+		private let eventsByFrame: [Int: [ZXInputEvent]]
+
+		init(eventsByFrame: [Int: [ZXInputEvent]]) {
+			self.eventsByFrame = eventsByFrame
+		}
+
+		func apply(frame: Int, to machine: ZXSpectrum) {
+			guard let events = eventsByFrame[frame] else {
+				return
+			}
+			for event in events {
+				machine.enqueueInput(event)
+			}
+		}
+	}
+
+	private struct InputMovieRecorder {
+		let outputURL: URL
+		private(set) var events: [InputMovieFile.Event] = []
+
+		mutating func record(_ inputEvent: ZXInputEvent, atFrame frame: Int) {
+			let clampedFrame = max(1, frame)
+			switch inputEvent {
+				case .keyDown(let key):
+					events.append(.init(
+						frame: clampedFrame,
+						action: "keyDown",
+						key: Self.canonicalInputMovieKeyName(key)
+					))
+
+				case .keyUp(let key):
+					events.append(.init(
+						frame: clampedFrame,
+						action: "keyUp",
+						key: Self.canonicalInputMovieKeyName(key)
+					))
+
+				case .clearAllKeys:
+					events.append(.init(
+						frame: clampedFrame,
+						action: "clearAllKeys"
+					))
+
+				case .setKempston(let state):
+					events.append(.init(
+						frame: clampedFrame,
+						action: "setKempston",
+						joystick: Self.canonicalJoystickTokens(from: state)
+					))
+			}
+		}
+
+		func write() throws {
+			let movie = InputMovieFile(version: 1, events: events)
+			let encoder = JSONEncoder()
+			encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+			let data = try encoder.encode(movie)
+			try data.write(to: outputURL, options: .atomic)
+		}
+
+		private static func canonicalJoystickTokens(from state: ZXKempstonJoystickState) -> [String] {
+			var tokens: [String] = []
+			if state.contains(.up) {
+				tokens.append("up")
+			}
+			if state.contains(.down) {
+				tokens.append("down")
+			}
+			if state.contains(.left) {
+				tokens.append("left")
+			}
+			if state.contains(.right) {
+				tokens.append("right")
+			}
+			if state.contains(.fire) {
+				tokens.append("fire")
+			}
+			return tokens
+		}
+
+		private static func canonicalInputMovieKeyName(_ key: ZXKey) -> String {
+			switch key {
+				case .capsShift:
+					return "caps-shift"
+				case .symbolShift:
+					return "symbol-shift"
+				case .enter:
+					return "enter"
+				case .space:
+					return "space"
+				case .num0:
+					return "0"
+				case .num1:
+					return "1"
+				case .num2:
+					return "2"
+				case .num3:
+					return "3"
+				case .num4:
+					return "4"
+				case .num5:
+					return "5"
+				case .num6:
+					return "6"
+				case .num7:
+					return "7"
+				case .num8:
+					return "8"
+				case .num9:
+					return "9"
+				case .a:
+					return "a"
+				case .b:
+					return "b"
+				case .c:
+					return "c"
+				case .d:
+					return "d"
+				case .e:
+					return "e"
+				case .f:
+					return "f"
+				case .g:
+					return "g"
+				case .h:
+					return "h"
+				case .i:
+					return "i"
+				case .j:
+					return "j"
+				case .k:
+					return "k"
+				case .l:
+					return "l"
+				case .m:
+					return "m"
+				case .n:
+					return "n"
+				case .o:
+					return "o"
+				case .p:
+					return "p"
+				case .q:
+					return "q"
+				case .r:
+					return "r"
+				case .s:
+					return "s"
+				case .t:
+					return "t"
+				case .u:
+					return "u"
+				case .v:
+					return "v"
+				case .w:
+					return "w"
+				case .x:
+					return "x"
+				case .y:
+					return "y"
+				case .z:
+					return "z"
+			}
+		}
 	}
 
 	private func runOnce(
@@ -567,6 +808,7 @@ struct ZXRun: AsyncParsableCommand {
 		var autoLoadFallbackApplied = false
 		var autoLoadSequencer = AutoLoadKeyboardSequencer()
 		var loaderStartReached = false
+		let replayMovie = try loadInputMovieReplay()
 		if let cycles {
 			if trace {
 				while totalCycles < cycles {
@@ -605,6 +847,7 @@ struct ZXRun: AsyncParsableCommand {
 		else {
 			let frameCount = frames ?? 1
 			for frame in 1...frameCount {
+				replayMovie.apply(frame: frame, to: machine)
 				if autoLoadTape {
 					autoLoadSequencer.applyIfReady(frame: frame, machine: machine)
 				}
@@ -869,6 +1112,125 @@ struct ZXRun: AsyncParsableCommand {
 					"Unknown --fast-tape-traps value '\(argument)'. Use automatic, enabled, or disabled."
 				)
 		}
+	}
+
+	private func loadInputMovieReplay() throws -> InputMovieReplay {
+		guard let inputMovie else {
+			return .empty
+		}
+
+		let data = try Data(contentsOf: inputMovie)
+		let decoder = JSONDecoder()
+		let movie: InputMovieFile
+		do {
+			movie = try decoder.decode(InputMovieFile.self, from: data)
+		}
+		catch {
+			throw ValidationError("Failed to decode input movie at \(inputMovie.path()): \(error)")
+		}
+
+		return try buildInputMovieReplay(movie, sourcePath: inputMovie.path())
+	}
+
+	private func buildInputMovieReplay(_ movie: InputMovieFile, sourcePath: String) throws -> InputMovieReplay {
+		var eventsByFrame: [Int: [ZXInputEvent]] = [:]
+
+		for (index, event) in movie.events.enumerated() {
+			guard event.frame > 0 else {
+				throw ValidationError(
+					"Input movie event \(index) in \(sourcePath) has invalid frame \(event.frame). Frames are 1-based."
+				)
+			}
+			let mappedEvents = try mapInputMovieEvent(event, index: index, sourcePath: sourcePath)
+			eventsByFrame[event.frame, default: []].append(contentsOf: mappedEvents)
+		}
+
+		return InputMovieReplay(eventsByFrame: eventsByFrame)
+	}
+
+	private func mapInputMovieEvent(
+		_ event: InputMovieFile.Event,
+		index: Int,
+		sourcePath: String
+	) throws -> [ZXInputEvent] {
+		let action = event.action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+		switch action {
+			case "keydown":
+				return [.keyDown(try inputMovieKey(from: event.key, index: index, sourcePath: sourcePath))]
+
+			case "keyup":
+				return [.keyUp(try inputMovieKey(from: event.key, index: index, sourcePath: sourcePath))]
+
+			case "keysdown":
+				return try inputMovieKeys(from: event.keys, index: index, sourcePath: sourcePath).map { .keyDown($0) }
+
+			case "keysup":
+				return try inputMovieKeys(from: event.keys, index: index, sourcePath: sourcePath).map { .keyUp($0) }
+
+			case "clearkeys", "clearallkeys":
+				return [.clearAllKeys]
+
+			case "setkempston":
+				let rawJoystickTokens = event.joystick ?? []
+				let state = try parseInputMovieJoystick(rawJoystickTokens, index: index, sourcePath: sourcePath)
+				return [.setKempston(state)]
+
+			default:
+				throw ValidationError(
+					"Input movie event \(index) in \(sourcePath) has unsupported action '\(event.action)'."
+				)
+		}
+	}
+
+	private func inputMovieKey(from rawValue: String?, index: Int, sourcePath: String) throws -> ZXKey {
+		guard let rawValue else {
+			throw ValidationError(
+				"Input movie event \(index) in \(sourcePath) is missing required 'key' value."
+			)
+		}
+		guard let key = ZXKey(argument: rawValue) else {
+			throw ValidationError(
+				"Input movie event \(index) in \(sourcePath) has unknown key '\(rawValue)'."
+			)
+		}
+		return key
+	}
+
+	private func inputMovieKeys(from rawValues: [String]?, index: Int, sourcePath: String) throws -> [ZXKey] {
+		guard let rawValues, !rawValues.isEmpty else {
+			throw ValidationError(
+				"Input movie event \(index) in \(sourcePath) is missing required non-empty 'keys' array."
+			)
+		}
+		var keys: [ZXKey] = []
+		keys.reserveCapacity(rawValues.count)
+		for rawValue in rawValues {
+			guard let key = ZXKey(argument: rawValue) else {
+				throw ValidationError(
+					"Input movie event \(index) in \(sourcePath) has unknown key '\(rawValue)'."
+				)
+			}
+			keys.append(key)
+		}
+		return keys
+	}
+
+	private func parseInputMovieJoystick(
+		_ rawTokens: [String],
+		index: Int,
+		sourcePath: String
+	) throws -> ZXKempstonJoystickState {
+		var state = ZXKempstonJoystickState()
+		for token in rawTokens {
+			guard let bit = parseJoystickToken(token) else {
+				throw ValidationError(
+					"Input movie event \(index) in \(sourcePath) has unknown joystick token '\(token)'. Use up/down/left/right/fire."
+				)
+			}
+			state.insert(bit)
+		}
+		return state
 	}
 
 	private func parseJoystickState(_ tokens: [String]) -> ZXKempstonJoystickState {

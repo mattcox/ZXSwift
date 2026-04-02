@@ -27,6 +27,34 @@ Explicit fast-trap policy (`automatic`, `enabled`, `disabled`):
 xcrun swift run ZXRun --model 48k --tap /path/to/game.tzx --fast-tape-traps automatic --frames 600
 ```
 
+Replay a deterministic frame-indexed input movie:
+
+```bash
+xcrun swift run ZXRun --model 48k --tap /path/to/game.tzx --frames 1200 --input-movie /path/to/movie.json --checkpoint-hash
+```
+
+Record an interactive session to an input movie:
+
+```bash
+xcrun swift run ZXRun --model 48k --interactive --record-input-movie /path/to/movie.json
+```
+
+Input movie JSON format:
+
+```json
+{
+  "version": 1,
+  "events": [
+    { "frame": 120, "action": "keyDown", "key": "j" },
+    { "frame": 132, "action": "keyUp", "key": "j" },
+    { "frame": 180, "action": "keysDown", "keys": ["symbol-shift", "p"] },
+    { "frame": 204, "action": "keysUp", "keys": ["symbol-shift", "p"] },
+    { "frame": 260, "action": "setKempston", "joystick": ["left", "fire"] },
+    { "frame": 300, "action": "clearAllKeys" }
+  ]
+}
+```
+
 Instruction trace run:
 
 ```bash
