@@ -187,6 +187,7 @@ struct ZXIOBus: Z80CompatibleIOBus {
 		var ulaReadCountSincePoll: UInt16 = 0
 	}
 
+	private let supportsAY: Bool
 	private var keyboardRows: [UInt8]
 	private var keyboardLookupByHighAddress: [UInt8]
 	private(set) var borderColor: UInt8
@@ -195,10 +196,12 @@ struct ZXIOBus: Z80CompatibleIOBus {
 	private(set) var micOutputHigh: Bool
 	private var kempstonState: UInt8
 	private var pending128PagingValue: UInt8?
+	private var ay: ZXAY38912?
 	private var runtimeState: RuntimeState
 	var contentionTraceSink: (any ZXContentionTraceSink)?
 
-	init() {
+	init(supportsAY: Bool = false) {
+		self.supportsAY = supportsAY
 		self.keyboardRows = Array(repeating: 0x1F, count: 8)
 		self.keyboardLookupByHighAddress = Array(repeating: 0x1F, count: 256)
 		self.borderColor = 0x00
@@ -207,6 +210,7 @@ struct ZXIOBus: Z80CompatibleIOBus {
 		self.micOutputHigh = false
 		self.kempstonState = 0x00
 		self.pending128PagingValue = nil
+		self.ay = supportsAY ? ZXAY38912() : nil
 		self.runtimeState = RuntimeState()
 		self.contentionTraceSink = nil
 		rebuildKeyboardLookup()
@@ -221,6 +225,10 @@ struct ZXIOBus: Z80CompatibleIOBus {
 
 		if (address & 0x00FF) == 0x001F {
 			return kempstonState
+		}
+
+		if supportsAY, isAYRegisterPort(address) {
+			return ay?.readSelectedRegister() ?? 0xFF
 		}
 
 		guard isULAPort(address) else {
@@ -242,6 +250,17 @@ struct ZXIOBus: Z80CompatibleIOBus {
 
 	mutating func write(_ address: UInt16, _ value: UInt8) {
 		contentionTraceSink?.recordPortWrite(address: address)
+
+		if supportsAY {
+			if isAYRegisterPort(address) {
+				ay?.selectRegister(value)
+				return
+			}
+			if isAYDataPort(address) {
+				ay?.writeSelectedRegister(value)
+				return
+			}
+		}
 
 		if is128PagingPort(address) {
 			pending128PagingValue = value
@@ -300,12 +319,28 @@ struct ZXIOBus: Z80CompatibleIOBus {
 		micOutputHigh || beeperHigh
 	}
 
+	mutating func advanceAY(cycles: Int) -> Double {
+		guard supportsAY else {
+			return 0
+		}
+		ay?.advance(cpuCycles: cycles)
+		return ay?.mixedSample() ?? 0
+	}
+
 	private func isULAPort(_ address: UInt16) -> Bool {
 		(address & 0x0001) == 0
 	}
 
 	private func is128PagingPort(_ address: UInt16) -> Bool {
 		(address & 0xC002) == 0x4000
+	}
+
+	private func isAYRegisterPort(_ address: UInt16) -> Bool {
+		(address & 0xC002) == 0xC000
+	}
+
+	private func isAYDataPort(_ address: UInt16) -> Bool {
+		(address & 0xC002) == 0x8000
 	}
 
 	private mutating func rebuildKeyboardLookup() {
@@ -323,6 +358,7 @@ struct ZXIOBus: Z80CompatibleIOBus {
 
 extension ZXIOBus {
 	struct Snapshot: Sendable, Codable {
+		let supportsAY: Bool?
 		let keyboardRows: [UInt8]
 		let borderColor: UInt8
 		let earInputHigh: Bool
@@ -331,10 +367,12 @@ extension ZXIOBus {
 		let kempstonState: UInt8
 		let pending128PagingValue: UInt8?
 		let ulaReadCountSincePoll: UInt16
+		let aySnapshot: ZXAY38912.Snapshot?
 	}
 
 	func makeSnapshot() -> Snapshot {
 		Snapshot(
+			supportsAY: supportsAY,
 			keyboardRows: keyboardRows,
 			borderColor: borderColor,
 			earInputHigh: earInputHigh,
@@ -342,7 +380,8 @@ extension ZXIOBus {
 			micOutputHigh: micOutputHigh,
 			kempstonState: kempstonState,
 			pending128PagingValue: pending128PagingValue,
-			ulaReadCountSincePoll: runtimeState.ulaReadCountSincePoll
+			ulaReadCountSincePoll: runtimeState.ulaReadCountSincePoll,
+			aySnapshot: ay?.makeSnapshot()
 		)
 	}
 
@@ -368,6 +407,17 @@ extension ZXIOBus {
 		kempstonState = snapshot.kempstonState & 0x1F
 		pending128PagingValue = snapshot.pending128PagingValue
 		runtimeState.ulaReadCountSincePoll = snapshot.ulaReadCountSincePoll
+		if supportsAY {
+			if let aySnapshot = snapshot.aySnapshot {
+				ay?.restore(snapshot: aySnapshot)
+			}
+			else {
+				ay?.reset()
+			}
+		}
+		else {
+			ay = nil
+		}
 		rebuildKeyboardLookup()
 	}
 }
@@ -383,5 +433,11 @@ extension ZXIOBus: Resettable {
 		kempstonState = 0x00
 		pending128PagingValue = nil
 		runtimeState.ulaReadCountSincePoll = 0
+		if supportsAY {
+			ay?.reset()
+		}
+		else {
+			ay = nil
+		}
 	}
 }

@@ -70,7 +70,15 @@ Gameplay replay smoke scenarios (fixtures + expected milestones):
 
 ```bash
 ./Scripts/smoke-gameplay-replay.sh boot_j
+./Scripts/smoke-gameplay-replay.sh 128k_boot
+./Scripts/smoke-gameplay-replay.sh 128k_baseline_autoload
 ./Scripts/smoke-gameplay-replay.sh dizzy_autoload
+```
+
+Run replay smoke scenarios in release configuration:
+
+```bash
+ZXSWIFT_SMOKE_CONFIGURATION=release ./Scripts/smoke-gameplay-replay.sh 128k_baseline_autoload
 ```
 
 `dizzy_autoload` requires a local TZX path (`ZXSWIFT_DIZZY_TZX_PATH`), for example:
@@ -149,4 +157,10 @@ Run full stack validation (EmulatorKit + Z80 + ZXSwift tests, then ZXRun frame/a
 
 ```bash
 ./Scripts/smoke-stack.sh
+```
+
+Include release-configuration replay validation in stack smoke:
+
+```bash
+ZXSWIFT_RUN_RELEASE_REPLAY=1 ./Scripts/smoke-stack.sh
 ```

@@ -321,6 +321,41 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertFalse(bus.beeperHigh)
 	}
 
+	func testZXIOBusAYRegisterReadWriteOn128Ports() {
+		var bus = ZXIOBus(supportsAY: true)
+		bus.write(0xFFFD, 0x08)
+		bus.write(0xBFFD, 0x0F)
+		XCTAssertEqual(bus.read(0xFFFD) & 0x1F, 0x0F)
+	}
+
+	func testZXIOBusAYPortsAreIgnoredWhenUnsupported() {
+		var bus = ZXIOBus(supportsAY: false)
+		bus.write(0xFFFD, 0x08)
+		bus.write(0xBFFD, 0x0F)
+		XCTAssertEqual(bus.read(0xFFFD), 0xFF)
+	}
+
+	func testZXIOBusAYSnapshotRestorePreservesAudioState() throws {
+		var source = ZXIOBus(supportsAY: true)
+		configureAYTestTone(bus: &source)
+		for _ in 0..<128 {
+			_ = source.advanceAY(cycles: 7)
+		}
+
+		let snapshot = source.makeSnapshot()
+		var restored = ZXIOBus(supportsAY: true)
+		try restored.restore(snapshot: snapshot)
+
+		var sourceSamples: [Double] = []
+		var restoredSamples: [Double] = []
+		for _ in 0..<128 {
+			sourceSamples.append(source.advanceAY(cycles: 11))
+			restoredSamples.append(restored.advanceAY(cycles: 11))
+		}
+
+		XCTAssertEqual(sourceSamples, restoredSamples)
+	}
+
 	func testSpectrumFrameUsesBorderColor() throws {
 		let provider = StaticROMProvider(roms: [
 			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
@@ -381,7 +416,50 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertEqual(audio.sampleRate, Model.spectrum16K.audioSampleRate)
 		XCTAssertEqual(audio.channels, 1)
 		XCTAssertFalse(audio.samples.isEmpty)
-		XCTAssertEqual(Set(audio.samples), [10_000])
+		XCTAssertEqual(Set(audio.samples).count, 1)
+		XCTAssertGreaterThan(audio.samples[0], 0)
+	}
+
+	func testSpectrum128AYWritesProduceDynamicAudioSamples() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum128k: makeAYOutputLoopROM(romSize: 32 * 1024)
+		])
+		let machine = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
+		let result = try machine.step(cycleBudget: 1_000_000)
+		let audio = try XCTUnwrap(machine.consumeAudioIfReady())
+
+		XCTAssertGreaterThan(result.audioSamplesProduced, 0)
+		XCTAssertGreaterThan(Set(audio.samples).count, 1)
+	}
+
+	func testSpectrum48Ignores128AYPortWritesForAudioGeneration() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: makeAYOutputLoopROM()
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		let _ = try machine.step(cycleBudget: 1_000_000)
+		let audio = try XCTUnwrap(machine.consumeAudioIfReady())
+		let uniqueSamples = Set(audio.samples)
+		XCTAssertEqual(uniqueSamples.count, 1)
+		XCTAssertLessThan(uniqueSamples.first ?? 0, 0)
+	}
+
+	func testSpectrum128SnapshotRoundTripRestoresAYAudioProgression() throws {
+		let provider = StaticROMProvider(roms: [
+			.spectrum128k: makeAYOutputLoopROM(romSize: 32 * 1024)
+		])
+		let source = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
+		_ = try source.step(cycleBudget: 300_000)
+		_ = source.consumeAudioIfReady()
+
+		let snapshot = source.makeSnapshot()
+		let expectedSamples = try captureAudioWindow(machine: source, hostFrames: 12)
+
+		let restored = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
+		try restored.restore(snapshot: snapshot)
+		let restoredSamples = try captureAudioWindow(machine: restored, hostFrames: 12)
+
+		XCTAssertEqual(restoredSamples, expectedSamples)
 	}
 
 	func testSpectrumInputQueueAppliesAtStepBoundary() throws {
@@ -1802,6 +1880,55 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertLessThan(machine.remainingTapeBlocks, 2)
 	}
 
+	func testSpectrum128ROMKeyboardLoadCommandTriggersTapeTrap() throws {
+		let machine = try ZXSpectrum(model: .spectrum128k, romProvider: BundleROMProvider())
+		try machine.insertTape(data: try loadBaselineTapFixtureData())
+
+		try stepHostFrames(500, machine: machine)
+		try pressKey(.j, holdFrames: 12, releaseFrames: 180, machine: machine)
+		try pressKey(.space, holdFrames: 12, releaseFrames: 180, machine: machine)
+		try pressChord([.symbolShift, .p], holdFrames: 24, releaseFrames: 180, machine: machine)
+		try pressChord([.symbolShift, .p], holdFrames: 24, releaseFrames: 180, machine: machine)
+
+		machine.keyDown(.enter)
+		try stepHostFrames(2, machine: machine)
+		machine.keyUp(.enter)
+		try stepHostFrames(900, machine: machine)
+
+		let diagnostics = machine.tapeDiagnostics
+		XCTAssertEqual(machine.remainingTapeBlocks, 0)
+		XCTAssertEqual(diagnostics.fastLoadTrapConsumedBlocks, 2)
+		XCTAssertEqual(diagnostics.fastLoadTrapSuccessfulBlocks, 2)
+	}
+
+	func testTapeRegressionMatrix128KBaselineAutoloadMilestones() throws {
+		let machine = try ZXSpectrum(model: .spectrum128k, romProvider: BundleROMProvider())
+		try machine.insertTape(data: try loadBaselineTapFixtureData())
+
+		try stepHostFrames(500, machine: machine)
+		try pressKey(.j, holdFrames: 12, releaseFrames: 180, machine: machine)
+		try pressKey(.space, holdFrames: 12, releaseFrames: 180, machine: machine)
+		try pressChord([.symbolShift, .p], holdFrames: 24, releaseFrames: 180, machine: machine)
+		try pressChord([.symbolShift, .p], holdFrames: 24, releaseFrames: 180, machine: machine)
+		machine.keyDown(.enter)
+		try stepHostFrames(2, machine: machine)
+		machine.keyUp(.enter)
+
+		let observations = try captureTapeMilestones(
+			machine: machine,
+			hostFrames: [300, 600, 900]
+		)
+
+		assertTapeMilestones(
+			observations,
+			expected: [
+				300: .init(checkpointHash: "1B210AB651FE83B9", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
+				600: .init(checkpointHash: "47D1B2FD9D7977C7", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
+				900: .init(checkpointHash: "142FC6F9FD26FAB7", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0)
+			]
+		)
+	}
+
 	func testTapeRegressionMatrixROMLoaderTAPMilestones() throws {
 		var rom = Data(repeating: 0x00, count: 16 * 1024)
 		// After fast-load trap returns to 0x0805, hold execution on a stable ROM loop.
@@ -2093,6 +2220,16 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return rom
 	}
 
+	private func loadBaselineTapFixtureData() throws -> Data {
+		let root = URL(fileURLWithPath: #filePath)
+			.deletingLastPathComponent() // Runtime
+			.deletingLastPathComponent() // ZXSwiftTests
+			.deletingLastPathComponent() // Tests
+			.deletingLastPathComponent() // ZXSwift
+		let url = root.appendingPathComponent("Fixtures/Tapes/baseline.tap")
+		return try Data(contentsOf: url)
+	}
+
 	private func makeJumpROM(target: UInt16, romSize: Int) -> Data {
 		var rom = Data(repeating: 0x00, count: romSize)
 		rom[0] = 0xC3 // JP nn
@@ -2109,6 +2246,65 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		rom[3] = 0x00
 		rom[4] = 0x00
 		return rom
+	}
+
+	private func makeAYOutputLoopROM(romSize: Int = 16 * 1024) -> Data {
+		let program: [UInt8] = [
+			// Select register 8 (channel A amplitude), write max level.
+			0x01, 0xFD, 0xFF, // LD BC,0xFFFD
+			0x3E, 0x08,       // LD A,0x08
+			0xED, 0x79,       // OUT (C),A
+			0x01, 0xFD, 0xBF, // LD BC,0xBFFD
+			0x3E, 0x0F,       // LD A,0x0F
+			0xED, 0x79,       // OUT (C),A
+			// Set channel A tone period low/high.
+			0x01, 0xFD, 0xFF, // LD BC,0xFFFD
+			0x3E, 0x00,       // LD A,0x00
+			0xED, 0x79,       // OUT (C),A
+			0x01, 0xFD, 0xBF, // LD BC,0xBFFD
+			0x3E, 0x20,       // LD A,0x20
+			0xED, 0x79,       // OUT (C),A
+			0x01, 0xFD, 0xFF, // LD BC,0xFFFD
+			0x3E, 0x01,       // LD A,0x01
+			0xED, 0x79,       // OUT (C),A
+			0x01, 0xFD, 0xBF, // LD BC,0xBFFD
+			0x3E, 0x00,       // LD A,0x00
+			0xED, 0x79,       // OUT (C),A
+			// Mixer register: enable tone A/noise A, disable B/C paths.
+			0x01, 0xFD, 0xFF, // LD BC,0xFFFD
+			0x3E, 0x07,       // LD A,0x07
+			0xED, 0x79,       // OUT (C),A
+			0x01, 0xFD, 0xBF, // LD BC,0xBFFD
+			0x3E, 0x3E,       // LD A,0x3E
+			0xED, 0x79,       // OUT (C),A
+			// Infinite loop.
+			0xC3, 0x00, 0x00 // JP 0x0000
+		]
+		var rom = Data(repeating: 0x00, count: romSize)
+		rom.replaceSubrange(0..<min(program.count, rom.count), with: program.prefix(rom.count))
+		return rom
+	}
+
+	private func configureAYTestTone(bus: inout ZXIOBus) {
+		bus.write(0xFFFD, 0x07)
+		bus.write(0xBFFD, 0x38) // enable only tone A
+		bus.write(0xFFFD, 0x08)
+		bus.write(0xBFFD, 0x0F) // channel A volume
+		bus.write(0xFFFD, 0x00)
+		bus.write(0xBFFD, 0x10) // tone A low period
+		bus.write(0xFFFD, 0x01)
+		bus.write(0xBFFD, 0x00) // tone A high period
+	}
+
+	private func captureAudioWindow(machine: ZXSpectrum, hostFrames: Int) throws -> [Int16] {
+		var captured: [Int16] = []
+		captured.reserveCapacity(hostFrames * 64)
+		for _ in 0..<hostFrames {
+			_ = try machine.stepHostFrame60Hz()
+			let audio = try XCTUnwrap(machine.consumeAudioIfReady())
+			captured.append(contentsOf: audio.samples.prefix(64))
+		}
+		return captured
 	}
 
 	private func load128HighBankProbeLoop(machine: ZXSpectrum) {

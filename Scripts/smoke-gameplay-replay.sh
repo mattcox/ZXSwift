@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+SWIFT_CONFIGURATION="${ZXSWIFT_SMOKE_CONFIGURATION:-debug}"
 
 SCENARIO="${1:-boot_j}"
 
@@ -11,9 +12,30 @@ FRAMES="120"
 MOVIE_PATH="${ROOT_DIR}/Fixtures/Movies/boot_j.movie.json"
 EXPECTATIONS_PATH="${ROOT_DIR}/Fixtures/Expectations/boot_j.48k.framehashes.txt"
 EXTRA_ARGS=()
+EXPECT_HASH=""
 
 case "${SCENARIO}" in
   boot_j)
+    ;;
+
+  128k_boot)
+    MODEL="128k"
+    MOVIE_PATH="${ROOT_DIR}/Fixtures/Movies/boot_idle.movie.json"
+    EXPECTATIONS_PATH="${ROOT_DIR}/Fixtures/Expectations/boot_idle.128k.framehashes.txt"
+    ;;
+
+  128k_baseline_autoload)
+    MODEL="128k"
+    FRAMES="400"
+    MOVIE_PATH="${ROOT_DIR}/Fixtures/Movies/boot_idle.movie.json"
+    EXPECTATIONS_PATH="${ROOT_DIR}/Fixtures/Expectations/baseline_autoload.128k.framehashes.txt"
+    TAPE_PATH="${ROOT_DIR}/Fixtures/Tapes/baseline.tap"
+    if [[ ! -f "${TAPE_PATH}" ]]; then
+      echo "Missing tape fixture: ${TAPE_PATH}" >&2
+      exit 1
+    fi
+    EXTRA_ARGS+=(--tap "${TAPE_PATH}" --auto-load-tape)
+    EXPECT_HASH="D89FE954D6EABB3F"
     ;;
 
   dizzy_autoload)
@@ -31,7 +53,7 @@ case "${SCENARIO}" in
     ;;
 
   *)
-    echo "Unknown scenario '${SCENARIO}'. Supported: boot_j, dizzy_autoload" >&2
+    echo "Unknown scenario '${SCENARIO}'. Supported: boot_j, 128k_boot, 128k_baseline_autoload, dizzy_autoload" >&2
     exit 1
     ;;
 esac
@@ -60,7 +82,7 @@ if [[ ${#EXPECT_ARGS[@]} -eq 0 ]]; then
 fi
 
 CMD=(
-  xcrun swift run ZXRun
+  xcrun swift run --configuration "${SWIFT_CONFIGURATION}" ZXRun
   --model "${MODEL}"
   --frames "${FRAMES}"
   --input-movie "${MOVIE_PATH}"
@@ -69,6 +91,9 @@ if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
   CMD+=("${EXTRA_ARGS[@]}")
 fi
 CMD+=("${EXPECT_ARGS[@]}")
+if [[ -n "${EXPECT_HASH}" ]]; then
+  CMD+=(--expect-hash "${EXPECT_HASH}")
+fi
 CMD+=(--checkpoint-hash)
 
 cd "${ROOT_DIR}"

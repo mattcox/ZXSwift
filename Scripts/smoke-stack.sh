@@ -34,6 +34,14 @@ run_in "${EMULATORKIT_DIR}" "${SWIFT_BIN}" test
 run_in "${Z80_DIR}" "${SWIFT_BIN}" test
 run_in "${ZXSWIFT_DIR}" "${SWIFT_BIN}" test
 run_in "${ZXSWIFT_DIR}" bash Scripts/smoke-gameplay-replay.sh boot_j
+run_in "${ZXSWIFT_DIR}" bash Scripts/smoke-gameplay-replay.sh 128k_boot
+run_in "${ZXSWIFT_DIR}" bash Scripts/smoke-gameplay-replay.sh 128k_baseline_autoload
+
+if [[ "${ZXSWIFT_RUN_RELEASE_REPLAY:-0}" == "1" ]]; then
+  run_in "${ZXSWIFT_DIR}" bash -lc "ZXSWIFT_SMOKE_CONFIGURATION=release bash Scripts/smoke-gameplay-replay.sh boot_j"
+  run_in "${ZXSWIFT_DIR}" bash -lc "ZXSWIFT_SMOKE_CONFIGURATION=release bash Scripts/smoke-gameplay-replay.sh 128k_boot"
+  run_in "${ZXSWIFT_DIR}" bash -lc "ZXSWIFT_SMOKE_CONFIGURATION=release bash Scripts/smoke-gameplay-replay.sh 128k_baseline_autoload"
+fi
 
 FRAME_PATH="${TMP_DIR}/frame.ppm"
 SNAPSHOT_PATH="${TMP_DIR}/state.snap"

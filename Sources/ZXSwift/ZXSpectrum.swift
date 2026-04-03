@@ -66,6 +66,8 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	private var pendingAudio: AudioBuffer<Int16>?
 	private var cyclesUntilFrame: Int
 	private var audioCycleAccumulator: Int = 0
+	private var audioSynthesisCycleAccumulator: Int = 0
+	private var audioSynthesisPendingCycles: Int = 0
 	private var frameCounter: UInt64 = 0
 	private var tapeDeck = ZXTapeDeck()
 	private var tapeSignalPlayer = ZXTapeSignalPlayer()
@@ -108,7 +110,7 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	) throws {
 		self.model = model
 		self.processor = Z80(clockRate: Measurement(value: Double(model.cpuClockHz), unit: .hertz))
-		self.ports = ZXIOBus()
+		self.ports = ZXIOBus(supportsAY: model == .spectrum128k)
 		self.cyclesUntilFrame = model.cyclesPerFrame
 		self.instructionContentionTracer = ZXInstructionContentionTracer(model: model)
 		self.tzxSelectChoicePolicy = tzxSelectChoicePolicy
@@ -511,6 +513,7 @@ extension ZXSpectrum: ClockedMachine {
 	}
 
 	private func appendAudioSamples(forCycles cycles: Int, into samples: inout [Int16]) {
+		audioSynthesisPendingCycles += cycles
 		audioCycleAccumulator += cycles * model.audioSampleRate
 		let sampleCount = audioCycleAccumulator / model.cpuClockHz
 		audioCycleAccumulator %= model.cpuClockHz
@@ -518,8 +521,25 @@ extension ZXSpectrum: ClockedMachine {
 			return
 		}
 
-		let sample = ((ports as? ZXIOBus)?.beeperHigh ?? false) ? Int16(10_000) : Int16(-10_000)
-		samples.append(contentsOf: repeatElement(sample, count: sampleCount))
+		var io = ports as? ZXIOBus
+		samples.reserveCapacity(samples.count + sampleCount)
+		for _ in 0..<sampleCount {
+			audioSynthesisCycleAccumulator += model.cpuClockHz
+			let idealCycles = audioSynthesisCycleAccumulator / model.audioSampleRate
+			audioSynthesisCycleAccumulator %= model.audioSampleRate
+			let synthesisCycles = min(audioSynthesisPendingCycles, max(0, idealCycles))
+			audioSynthesisPendingCycles -= synthesisCycles
+
+			let ayLevel = io?.advanceAY(cycles: synthesisCycles) ?? 0
+			let beeperLevel = (io?.beeperHigh ?? false) ? 0.75 : -0.75
+			let mixedLevel = max(-1.0, min(1.0, (beeperLevel * 0.55) + (ayLevel * 0.45)))
+			let sample = Int16((mixedLevel * 14_000.0).rounded())
+			samples.append(sample)
+		}
+
+		if let io {
+			ports = io
+		}
 	}
 
 	private func executeFastTapeLoadTrapIfNeeded() -> Bool {
@@ -790,6 +810,8 @@ extension ZXSpectrum: Resettable {
 		pendingAudio = nil
 		cyclesUntilFrame = model.cyclesPerFrame
 		audioCycleAccumulator = 0
+		audioSynthesisCycleAccumulator = 0
+		audioSynthesisPendingCycles = 0
 		frameCounter = 0
 		host60HzCycleAccumulator = 0
 		host60HzCycleDebt = 0
@@ -821,6 +843,8 @@ public extension ZXSpectrum {
 		let pendingAudio: AudioBuffer<Int16>?
 		let cyclesUntilFrame: Int
 		let audioCycleAccumulator: Int
+		let audioSynthesisCycleAccumulator: Int?
+		let audioSynthesisPendingCycles: Int?
 		let frameCounter: UInt64
 		let host60HzCycleAccumulator: Int
 		let host60HzCycleDebt: Int
@@ -850,6 +874,8 @@ extension ZXSpectrum: SnapshotCodableMachine {
 			pendingAudio: pendingAudio,
 			cyclesUntilFrame: cyclesUntilFrame,
 			audioCycleAccumulator: audioCycleAccumulator,
+			audioSynthesisCycleAccumulator: audioSynthesisCycleAccumulator,
+			audioSynthesisPendingCycles: audioSynthesisPendingCycles,
 			frameCounter: frameCounter,
 			host60HzCycleAccumulator: host60HzCycleAccumulator,
 			host60HzCycleDebt: host60HzCycleDebt,
@@ -886,6 +912,8 @@ extension ZXSpectrum: SnapshotCodableMachine {
 		pendingAudio = snapshot.pendingAudio
 		cyclesUntilFrame = snapshot.cyclesUntilFrame
 		audioCycleAccumulator = snapshot.audioCycleAccumulator
+		audioSynthesisCycleAccumulator = snapshot.audioSynthesisCycleAccumulator ?? 0
+		audioSynthesisPendingCycles = snapshot.audioSynthesisPendingCycles ?? 0
 		frameCounter = snapshot.frameCounter
 		host60HzCycleAccumulator = snapshot.host60HzCycleAccumulator
 		host60HzCycleDebt = snapshot.host60HzCycleDebt
