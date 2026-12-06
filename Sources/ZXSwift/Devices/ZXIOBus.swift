@@ -198,7 +198,7 @@ struct ZXIOBus: Z80CompatibleIOBus {
 	private var pending128PagingValue: UInt8?
 	private var ay: ZXAY38912?
 	private var runtimeState: RuntimeState
-	var contentionTraceSink: (any ZXContentionTraceSink)?
+	var contentionTraceSink: ZXInstructionContentionTracer?
 
 	init(supportsAY: Bool = false) {
 		self.supportsAY = supportsAY

@@ -16,10 +16,10 @@ struct ZXMemoryBus16: Z80CompatibleMemoryBus {
 	typealias Address = UInt16
 	typealias Value = UInt8
 
-	var contentionTraceSink: (any ZXContentionTraceSink)?
+	var contentionTraceSink: ZXInstructionContentionTracer?
 
-	private let rom: Data
-	private var ram: Data
+	private let rom: [UInt8]
+	private var ram: [UInt8]
 
 	init(rom: Data) throws {
 		guard rom.count == (16 * 1024) else {
@@ -27,8 +27,8 @@ struct ZXMemoryBus16: Z80CompatibleMemoryBus {
 		}
 
 		self.contentionTraceSink = nil
-		self.rom = rom
-		self.ram = Data(repeating: 0x00, count: 16 * 1024)
+		self.rom = [UInt8](rom)
+		self.ram = [UInt8](repeating: 0x00, count: 16 * 1024)
 	}
 
 	mutating func write(_ address: UInt16, _ value: UInt8) {
@@ -62,7 +62,7 @@ struct ZXMemoryBus16: Z80CompatibleMemoryBus {
 
 extension ZXMemoryBus16: Resettable {
 	mutating func reset() {
-		ram = Data(repeating: 0x00, count: ram.count)
+		ram = [UInt8](repeating: 0x00, count: ram.count)
 	}
 }
 
@@ -72,7 +72,7 @@ extension ZXMemoryBus16 {
 	}
 
 	func makeSnapshot() -> Snapshot {
-		Snapshot(ram: ram)
+		Snapshot(ram: Data(ram))
 	}
 
 	mutating func restore(snapshot: Snapshot) throws {
@@ -81,6 +81,6 @@ extension ZXMemoryBus16 {
 				reason: "ZXMemoryBus16 RAM size mismatch. Expected \(ram.count) bytes, got \(snapshot.ram.count)."
 			)
 		}
-		ram = snapshot.ram
+		ram = [UInt8](snapshot.ram)
 	}
 }

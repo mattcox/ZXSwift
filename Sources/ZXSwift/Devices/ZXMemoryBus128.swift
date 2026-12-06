@@ -10,20 +10,43 @@ import EmulatorKit
 import Foundation
 import Z80
 
+/// The memory of a Spectrum 128K: two 16 KiB ROMs and eight 16 KiB RAM banks,
+/// paged into the Z80's 64 KiB address space through port `0x7FFD`.
+///
+/// The address space is four 16 KiB slots:
+///
+/// | Slot | Addresses     | Contains                       |
+/// |------|---------------|--------------------------------|
+/// | 0    | `0000`–`3FFF` | ROM 0 or ROM 1 (selectable)    |
+/// | 1    | `4000`–`7FFF` | RAM bank 5 (always)            |
+/// | 2    | `8000`–`BFFF` | RAM bank 2 (always)            |
+/// | 3    | `C000`–`FFFF` | RAM bank 0–7 (selectable)      |
+///
+/// All ROM and RAM lives in one flat array of 16 KiB pages, so an access is a
+/// single array index: the page's offset plus the address within the slot.
 struct ZXMemoryBus128: Z80CompatibleMemoryBus {
 	typealias Address = UInt16
 	typealias Value = UInt8
 
-	var contentionTraceSink: (any ZXContentionTraceSink)?
+	var contentionTraceSink: ZXInstructionContentionTracer?
 
-	private let rom0: Data
-	private let rom1: Data
-	private var ramBanks: [Data]
+	private static let pageSize = 16 * 1024
+	private static let romPageCount = 2
+	private static let ramBankCount = 8
+
+	/// ROM 0, ROM 1, then RAM banks 0 to 7, each `pageSize` bytes.
+	private var pages: [UInt8]
 
 	private var selectedROM: Int
 	private var selectedHighBank: Int
 	private var shadowScreenBank: Int
 	private var pagingLocked: Bool
+
+	/// Where the ROM paged into slot 0 starts in `pages`.
+	private var romOffset: Int
+
+	/// Where the RAM bank paged into slot 3 starts in `pages`.
+	private var highBankOffset: Int
 
 	init(rom: Data) throws {
 		guard rom.count == (32 * 1024) else {
@@ -31,45 +54,50 @@ struct ZXMemoryBus128: Z80CompatibleMemoryBus {
 		}
 
 		self.contentionTraceSink = nil
-		self.rom0 = rom.subdata(in: 0..<(16 * 1024))
-		self.rom1 = rom.subdata(in: (16 * 1024)..<(32 * 1024))
-		self.ramBanks = Array(repeating: Data(repeating: 0x00, count: 16 * 1024), count: 8)
+		self.pages = [UInt8](rom) + [UInt8](repeating: 0x00, count: Self.ramBankCount * Self.pageSize)
 		self.selectedROM = 0
 		self.selectedHighBank = 0
 		self.shadowScreenBank = 5
 		self.pagingLocked = false
+		self.romOffset = Self.romOffset(0)
+		self.highBankOffset = Self.ramOffset(0)
+	}
+
+	private static func romOffset(_ rom: Int) -> Int {
+		rom * pageSize
+	}
+
+	private static func ramOffset(_ bank: Int) -> Int {
+		(romPageCount + bank) * pageSize
 	}
 
 	mutating func write(_ address: UInt16, _ value: UInt8) {
 		contentionTraceSink?.recordMemoryWrite(address: address)
-		switch address {
-			case 0x0000...0x3FFF:
-				// ROM is read-only.
-				return
-			case 0x4000...0x7FFF:
-				ramBanks[5][Int(address - 0x4000)] = value
-			case 0x8000...0xBFFF:
-				ramBanks[2][Int(address - 0x8000)] = value
-			case 0xC000...0xFFFF:
-				ramBanks[selectedHighBank][Int(address - 0xC000)] = value
+		let offsetInSlot = Int(address & 0x3FFF)
+		switch address >> 14 {
+			case 0:
+				return // ROM is read-only.
+			case 1:
+				pages[Self.ramOffset(5) + offsetInSlot] = value
+			case 2:
+				pages[Self.ramOffset(2) + offsetInSlot] = value
 			default:
-				return
+				pages[highBankOffset + offsetInSlot] = value
 		}
 	}
 
 	func read(_ address: UInt16) -> UInt8 {
 		contentionTraceSink?.recordMemoryRead(address: address)
-		switch address {
-			case 0x0000...0x3FFF:
-				return (selectedROM == 0 ? rom0 : rom1)[Int(address)]
-			case 0x4000...0x7FFF:
-				return ramBanks[5][Int(address - 0x4000)]
-			case 0x8000...0xBFFF:
-				return ramBanks[2][Int(address - 0x8000)]
-			case 0xC000...0xFFFF:
-				return ramBanks[selectedHighBank][Int(address - 0xC000)]
+		let offsetInSlot = Int(address & 0x3FFF)
+		switch address >> 14 {
+			case 0:
+				return pages[romOffset + offsetInSlot]
+			case 1:
+				return pages[Self.ramOffset(5) + offsetInSlot]
+			case 2:
+				return pages[Self.ramOffset(2) + offsetInSlot]
 			default:
-				return 0xFF
+				return pages[highBankOffset + offsetInSlot]
 		}
 	}
 
@@ -84,6 +112,12 @@ struct ZXMemoryBus128: Z80CompatibleMemoryBus {
 		if (value & 0x20) != 0 {
 			pagingLocked = true
 		}
+		updateOffsets()
+	}
+
+	private mutating func updateOffsets() {
+		romOffset = Self.romOffset(selectedROM)
+		highBankOffset = Self.ramOffset(selectedHighBank)
 	}
 
 	func currentBorderScreenBank() -> Int {
@@ -98,12 +132,14 @@ struct ZXMemoryBus128: Z80CompatibleMemoryBus {
 		Self.isContendedRAMBank(selectedHighBank)
 	}
 
+	/// Reads a byte the ULA sees when drawing the screen, which comes from
+	/// bank 5 or 7 (the shadow screen) regardless of what the CPU has paged in.
 	func readDisplayByte(at address: UInt16) -> UInt8 {
 		guard address >= 0x4000 && address <= 0x5AFF else {
 			return read(address)
 		}
 
-		return ramBanks[shadowScreenBank][Int(address - 0x4000)]
+		return pages[Self.ramOffset(shadowScreenBank) + Int(address - 0x4000)]
 	}
 
 	private static func isContendedRAMBank(_ bank: Int) -> Bool {
@@ -114,11 +150,13 @@ struct ZXMemoryBus128: Z80CompatibleMemoryBus {
 
 extension ZXMemoryBus128: Resettable {
 	mutating func reset() {
-		ramBanks = Array(repeating: Data(repeating: 0x00, count: 16 * 1024), count: 8)
+		let ramStart = Self.ramOffset(0)
+		pages.replaceSubrange(ramStart..<pages.count, with: repeatElement(0x00, count: pages.count - ramStart))
 		selectedROM = 0
 		selectedHighBank = 0
 		shadowScreenBank = 5
 		pagingLocked = false
+		updateOffsets()
 	}
 }
 
@@ -133,7 +171,10 @@ extension ZXMemoryBus128 {
 
 	func makeSnapshot() -> Snapshot {
 		Snapshot(
-			ramBanks: ramBanks,
+			ramBanks: (0..<Self.ramBankCount).map { bank in
+				let start = Self.ramOffset(bank)
+				return Data(pages[start..<(start + Self.pageSize)])
+			},
 			selectedROM: selectedROM,
 			selectedHighBank: selectedHighBank,
 			shadowScreenBank: shadowScreenBank,
@@ -142,32 +183,36 @@ extension ZXMemoryBus128 {
 	}
 
 	mutating func restore(snapshot: Snapshot) throws {
-		guard snapshot.ramBanks.count == ramBanks.count else {
+		guard snapshot.ramBanks.count == Self.ramBankCount else {
 			throw ZXError.invalidSnapshot(
-				reason: "ZXMemoryBus128 RAM bank count mismatch. Expected \(ramBanks.count), got \(snapshot.ramBanks.count)."
+				reason: "ZXMemoryBus128 RAM bank count mismatch. Expected \(Self.ramBankCount), got \(snapshot.ramBanks.count)."
 			)
 		}
 		for (index, bank) in snapshot.ramBanks.enumerated() {
-			guard bank.count == ramBanks[index].count else {
+			guard bank.count == Self.pageSize else {
 				throw ZXError.invalidSnapshot(
-					reason: "ZXMemoryBus128 RAM bank \(index) size mismatch. Expected \(ramBanks[index].count) bytes, got \(bank.count)."
+					reason: "ZXMemoryBus128 RAM bank \(index) size mismatch. Expected \(Self.pageSize) bytes, got \(bank.count)."
 				)
 			}
 		}
 		guard (0...1).contains(snapshot.selectedROM) else {
 			throw ZXError.invalidSnapshot(reason: "ZXMemoryBus128 selected ROM out of range: \(snapshot.selectedROM).")
 		}
-		guard (0..<ramBanks.count).contains(snapshot.selectedHighBank) else {
+		guard (0..<Self.ramBankCount).contains(snapshot.selectedHighBank) else {
 			throw ZXError.invalidSnapshot(reason: "ZXMemoryBus128 selected high bank out of range: \(snapshot.selectedHighBank).")
 		}
-		guard (0..<ramBanks.count).contains(snapshot.shadowScreenBank) else {
+		guard (0..<Self.ramBankCount).contains(snapshot.shadowScreenBank) else {
 			throw ZXError.invalidSnapshot(reason: "ZXMemoryBus128 shadow screen bank out of range: \(snapshot.shadowScreenBank).")
 		}
 
-		ramBanks = snapshot.ramBanks
+		for (bank, bytes) in snapshot.ramBanks.enumerated() {
+			let start = Self.ramOffset(bank)
+			pages.replaceSubrange(start..<(start + Self.pageSize), with: bytes)
+		}
 		selectedROM = snapshot.selectedROM
 		selectedHighBank = snapshot.selectedHighBank
 		shadowScreenBank = snapshot.shadowScreenBank
 		pagingLocked = snapshot.pagingLocked
+		updateOffsets()
 	}
 }

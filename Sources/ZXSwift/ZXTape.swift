@@ -1796,6 +1796,10 @@ struct ZXTapeDeck {
 	private var blocks: [ZXTapeBlock] = []
 	private(set) var index: Int = 0
 
+	/// Changes whenever the deck's contents or position change, so callers can
+	/// cheaply tell whether anything happened since they last looked.
+	private(set) var revision: Int = 0
+
 	var remainingBlocks: Int {
 		max(0, blocks.count - index)
 	}
@@ -1810,11 +1814,13 @@ struct ZXTapeDeck {
 	mutating func insert(_ tape: ZXTapeImage) {
 		blocks = tape.blocks
 		index = 0
+		revision &+= 1
 	}
 
 	mutating func eject() {
 		blocks = []
 		index = 0
+		revision &+= 1
 	}
 
 	mutating func consumeNextBlock() -> ZXTapeBlock? {
@@ -1824,11 +1830,13 @@ struct ZXTapeDeck {
 
 		let block = blocks[index]
 		index += 1
+		revision &+= 1
 		return block
 	}
 
 	mutating func append(flag: UInt8, payload: Data) {
 		blocks.append(ZXTapeBlock(flag: flag, payload: payload))
+		revision &+= 1
 	}
 
 	func makeTapeImage() -> ZXTapeImage? {
@@ -1855,5 +1863,6 @@ struct ZXTapeDeck {
 		}
 		blocks = snapshot.blocks
 		index = snapshot.index
+		revision &+= 1
 	}
 }

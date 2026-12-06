@@ -7,16 +7,12 @@
 
 import Foundation
 
-protocol ZXContentionTraceSink: AnyObject {
-	func recordMemoryRead(address: UInt16)
-	func recordMemoryWrite(address: UInt16)
-	func recordPortRead(address: UInt16)
-	func recordPortWrite(address: UInt16)
-}
-
 /// Tracks bus accesses during one CPU instruction so machine timing can add
 /// ULA contention wait states without coupling Z80 internals to ZX hardware.
-final class ZXInstructionContentionTracer: ZXContentionTraceSink {
+///
+/// The buses hold this concrete `final` class (not a protocol), so recording
+/// an access, which happens on every memory and port access, is a direct call.
+final class ZXInstructionContentionTracer {
 	private struct ProbeEvent {
 		let accessIndex: Int
 		let probeCount: Int

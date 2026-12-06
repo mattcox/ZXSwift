@@ -58,7 +58,26 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	public let model: Model
 	public let processor: Z80
 	public var memory: any Z80CompatibleMemoryBus
-	public var ports: any Z80CompatibleIOBus
+
+	/// The ULA's ports, keyboard, border, beeper and (on the 128K) AY chip.
+	///
+	/// Stored as its concrete type so the machine can use it directly, without
+	/// casting `ports` and copying the whole bus several times per instruction.
+	var io: ZXIOBus
+
+	/// The CPU's view of the I/O ports: a small handle that forwards to `io`.
+	public var ports: any Z80CompatibleIOBus {
+		get {
+			ZXPortAccess(machine: self)
+		}
+		set {
+			// Reads and writes through a `ZXPortAccess` have already reached
+			// `io`; only a whole replacement bus needs storing.
+			if let bus = newValue as? ZXIOBus {
+				io = bus
+			}
+		}
+	}
 
 	public private(set) var totalCycles: UInt64 = 0
 
@@ -76,6 +95,14 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	private var tapeReadActivityScore: Int = 0
 	private var tapeRuntimeDiagnostics = ZXTapeRuntimeDiagnostics()
 	private var pendingInputEvents: [ZXInputEvent] = []
+
+	/// Whether the RAM bank paged in at `C000` is contended. Cached because
+	/// it's needed every instruction but only changes when paging does.
+	private var highBankContended = false
+
+	/// The tape deck revision the idle tape signal was last synchronised to,
+	/// or `nil` when it needs synchronising.
+	private var idleTapeSignalRevision: Int?
 	private var host60HzCycleAccumulator: Int = 0
 	private var host60HzCycleDebt: Int = 0
 	private let instructionContentionTracer: ZXInstructionContentionTracer
@@ -110,7 +137,7 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	) throws {
 		self.model = model
 		self.processor = Z80(clockRate: Measurement(value: Double(model.cpuClockHz), unit: .hertz))
-		self.ports = ZXIOBus(supportsAY: model == .spectrum128k)
+		self.io = ZXIOBus(supportsAY: model == .spectrum128k)
 		self.cyclesUntilFrame = model.cyclesPerFrame
 		self.instructionContentionTracer = ZXInstructionContentionTracer(model: model)
 		self.tzxSelectChoicePolicy = tzxSelectChoicePolicy
@@ -143,7 +170,7 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	}
 
 	public var borderColor: UInt8 {
-		(ports as? ZXIOBus)?.borderColor ?? 0
+		io.borderColor
 	}
 
 	public var remainingTapeBlocks: Int {
@@ -320,12 +347,7 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 	}
 
 	private func mutateIOBus(_ mutate: (inout ZXIOBus) -> Void) {
-		guard var io = ports as? ZXIOBus else {
-			return
-		}
-
 		mutate(&io)
-		ports = io
 	}
 
 	private var areFastTapeTrapsActive: Bool {
@@ -358,10 +380,7 @@ public final class ZXSpectrum: Z80CompatibleVirtualMachine {
 				}
 		}
 
-		if var io = ports as? ZXIOBus {
-			io.contentionTraceSink = instructionContentionTracer
-			ports = io
-		}
+		io.contentionTraceSink = instructionContentionTracer
 	}
 }
 
@@ -374,6 +393,7 @@ extension ZXSpectrum: ClockedMachine {
 		}
 
 		attachContentionTraceSink()
+		refreshHighBankContention() // `memory` may have been replaced since the last step
 		flushInputEvents()
 		updateTapeEarInputSignal(forCycles: 0)
 
@@ -444,13 +464,16 @@ extension ZXSpectrum: ClockedMachine {
 	}
 
 	private func isCurrent128HighBankContended() -> Bool {
-		guard model == .spectrum128k else {
-			return false
+		highBankContended
+	}
+
+	/// Recomputes ``highBankContended`` after anything that can change paging.
+	private func refreshHighBankContention() {
+		guard model == .spectrum128k, let memory128 = memory as? ZXMemoryBus128 else {
+			highBankContended = false
+			return
 		}
-		guard let memory128 = memory as? ZXMemoryBus128 else {
-			return false
-		}
-		return memory128.isCurrentHighRAMBankContended()
+		highBankContended = memory128.isCurrentHighRAMBankContended()
 	}
 
 	private func advanceRuntimeClock(by cycles: Int, generatedAudioSamples: inout [Int16]) -> Bool {
@@ -521,7 +544,6 @@ extension ZXSpectrum: ClockedMachine {
 			return
 		}
 
-		var io = ports as? ZXIOBus
 		samples.reserveCapacity(samples.count + sampleCount)
 		for _ in 0..<sampleCount {
 			audioSynthesisCycleAccumulator += model.cpuClockHz
@@ -530,16 +552,13 @@ extension ZXSpectrum: ClockedMachine {
 			let synthesisCycles = min(audioSynthesisPendingCycles, max(0, idealCycles))
 			audioSynthesisPendingCycles -= synthesisCycles
 
-			let ayLevel = io?.advanceAY(cycles: synthesisCycles) ?? 0
-			let beeperLevel = (io?.beeperHigh ?? false) ? 0.75 : -0.75
+			let ayLevel = io.advanceAY(cycles: synthesisCycles)
+			let beeperLevel = io.beeperHigh ? 0.75 : -0.75
 			let mixedLevel = max(-1.0, min(1.0, (beeperLevel * 0.55) + (ayLevel * 0.45)))
 			let sample = Int16((mixedLevel * 14_000.0).rounded())
 			samples.append(sample)
 		}
 
-		if let io {
-			ports = io
-		}
 	}
 
 	private func executeFastTapeLoadTrapIfNeeded() -> Bool {
@@ -647,10 +666,10 @@ extension ZXSpectrum: ClockedMachine {
 	}
 
 	private func executeFastTapeSaveTrapIfNeeded() -> Bool {
-		let trapContext = processor.makeTrapContext()
-		guard trapContext.programCounter == Self.fastTapeSaveTrapAddress else {
+		guard processor.registers.PC.value == Self.fastTapeSaveTrapAddress else {
 			return false
 		}
+		let trapContext = processor.makeTrapContext()
 		tapeRuntimeDiagnostics.fastSaveTrapHits &+= 1
 		tapeRuntimeDiagnostics.lastTrapProgramCounter = trapContext.programCounter
 
@@ -705,13 +724,8 @@ extension ZXSpectrum: ClockedMachine {
 	}
 
 	private func pollTapeReadActivity() {
-		guard var io = ports as? ZXIOBus else {
-			return
-		}
-
 		let ulaReads = io.consumeULAPortReadCount()
 		let tapeOutputHigh = io.tapeOutputHigh
-		ports = io
 
 		if ulaReads > 0 {
 			tapeReadActivityScore += ulaReads * Self.tapeReadActivityScorePerRead
@@ -727,6 +741,13 @@ extension ZXSpectrum: ClockedMachine {
 
 	private func updateTapeEarInputSignal(forCycles cycles: Int) {
 		guard tapePlaybackActive else {
+			// While idle, the player's output only changes when the deck does,
+			// so skip the work (which compares whole tape blocks) if nothing
+			// has changed since the last idle update.
+			guard idleTapeSignalRevision != tapeDeck.revision else {
+				return
+			}
+			idleTapeSignalRevision = tapeDeck.revision
 			let idleResult = tapeSignalPlayer.advance(cycles: 0, currentBlock: tapeDeck.currentBlock)
 			mutateIOBus { bus in
 				bus.setEarInputHigh(idleResult.earHigh)
@@ -734,6 +755,7 @@ extension ZXSpectrum: ClockedMachine {
 			return
 		}
 
+		idleTapeSignalRevision = nil // the player is moving; resync when idle again
 		var remainingCycles = max(0, cycles)
 		var latestEarHigh = true
 		var iterationGuard = 0
@@ -780,23 +802,17 @@ extension ZXSpectrum: ClockedMachine {
 			return
 		}
 
-		guard var io = ports as? ZXIOBus else {
-			return
-		}
-
 		guard let pageValue = io.consumePending128PagingValue() else {
-			ports = io
 			return
 		}
 
 		guard var memory128 = memory as? ZXMemoryBus128 else {
-			ports = io
 			return
 		}
 
 		memory128.applyPaging(value: pageValue)
 		memory = memory128
-		ports = io
+		refreshHighBankContention()
 	}
 }
 
@@ -804,7 +820,9 @@ extension ZXSpectrum: Resettable {
 	public func reset() {
 		processor.reset()
 		memory.reset()
-		ports.reset()
+		io.reset()
+		refreshHighBankContention()
+		idleTapeSignalRevision = nil
 		totalCycles = 0
 		pendingFrame = nil
 		pendingAudio = nil
@@ -860,10 +878,6 @@ public extension ZXSpectrum {
 
 extension ZXSpectrum: SnapshotCodableMachine {
 	public func makeSnapshot() -> Snapshot {
-		guard let io = ports as? ZXIOBus else {
-			preconditionFailure("Unexpected IO bus type \(type(of: ports)); expected ZXIOBus.")
-		}
-
 		return Snapshot(
 			model: model,
 			processorState: processor.makeState(),
@@ -898,14 +912,10 @@ extension ZXSpectrum: SnapshotCodableMachine {
 
 		processor.restore(state: snapshot.processorState)
 		try restoreMemory(from: snapshot.memorySnapshot)
+		refreshHighBankContention()
+		idleTapeSignalRevision = nil
 
-		guard var io = ports as? ZXIOBus else {
-			throw ZXError.invalidSnapshot(
-				reason: "Unexpected IO bus type \(type(of: ports)); expected ZXIOBus."
-			)
-		}
 		try io.restore(snapshot: snapshot.ioSnapshot)
-		ports = io
 
 		totalCycles = snapshot.totalCycles
 		pendingFrame = snapshot.pendingFrame
