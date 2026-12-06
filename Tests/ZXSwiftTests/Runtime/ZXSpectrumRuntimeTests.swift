@@ -1919,12 +1919,15 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			hostFrames: [300, 600, 900]
 		)
 
+		// Hashes re-baselined 2026-12-06 after fixing Z80 timing (LD (nn),HL,
+		// LD HL,(nn), RET) and the INC half-carry flag, confirmed by Fuse.
+		// The tape still loads fully (all blocks consumed, 2 fast-load hits).
 		assertTapeMilestones(
 			observations,
 			expected: [
-				300: .init(checkpointHash: "1B210AB651FE83B9", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
-				600: .init(checkpointHash: "47D1B2FD9D7977C7", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
-				900: .init(checkpointHash: "142FC6F9FD26FAB7", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0)
+				300: .init(checkpointHash: "45798D64EAD01FB9", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
+				600: .init(checkpointHash: "6253DF5C3215D0C0", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
+				900: .init(checkpointHash: "7BD7029617BB5F23", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0)
 			]
 		)
 	}

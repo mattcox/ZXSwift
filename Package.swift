@@ -29,6 +29,12 @@ let package = Package(
 			targets: [
 				"ZXRun"
 			]
+		),
+		.executable(
+			name: "ZXBench",
+			targets: [
+				"ZXBench"
+			]
 		)
 	],
 	dependencies: [
@@ -70,10 +76,27 @@ let package = Package(
 				"Z80"
 			]
 		),
+		// Scripted, deterministic workloads shared by the benchmark and the
+		// golden regression tests. Not shipped in the apps.
+		.target(
+			name: "ZXScenarios",
+			dependencies: [
+				"EmulatorKit",
+				"ZXSwift",
+				"Z80"
+			]
+		),
+		.executableTarget(
+			name: "ZXBench",
+			dependencies: [
+				"ZXScenarios"
+			]
+		),
 		.testTarget(
 			name: "ZXSwiftTests",
 			dependencies: [
-				"ZXSwift"
+				"ZXSwift",
+				"ZXScenarios"
 			]
 		),
     ]
