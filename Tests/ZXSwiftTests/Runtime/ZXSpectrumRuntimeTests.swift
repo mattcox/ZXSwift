@@ -406,9 +406,9 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 		XCTAssertEqual(image.blocks.count, 2)
 		XCTAssertEqual(image.blocks[0].flag, 0x00)
-		XCTAssertEqual(image.blocks[0].payload, firstPayload)
+		XCTAssertEqual(Data(image.blocks[0].payload), firstPayload)
 		XCTAssertEqual(image.blocks[1].flag, 0xFF)
-		XCTAssertEqual(image.blocks[1].payload, secondPayload)
+		XCTAssertEqual(Data(image.blocks[1].payload), secondPayload)
 	}
 
 	func testTAPImageRejectsTruncatedBlock() {
@@ -418,8 +418,8 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 	func testTAPImageEncodesBlocks() throws {
 		let blocks = [
-			ZXTapeBlock(flag: 0x00, payload: Data([0x10, 0x20]), checksum: 0x30),
-			ZXTapeBlock(flag: 0xFF, payload: Data([0xAA]), checksum: 0x55)
+			ZXTapeBlock(flag: 0x00, payload: [0x10, 0x20], checksum: 0x30),
+			ZXTapeBlock(flag: 0xFF, payload: [0xAA], checksum: 0x55)
 		]
 		let image = ZXTapeImage(blocks: blocks)
 		let encoded = image.encodedTAPData()
@@ -440,10 +440,10 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 		XCTAssertEqual(image.blocks.count, 2)
 		XCTAssertEqual(image.blocks[0].flag, 0x00)
-		XCTAssertEqual(image.blocks[0].payload, firstPayload)
+		XCTAssertEqual(Data(image.blocks[0].payload), firstPayload)
 		XCTAssertEqual(image.blocks[0].pauseAfterBlockCycles, 3_500_000)
 		XCTAssertEqual(image.blocks[1].flag, 0xFF)
-		XCTAssertEqual(image.blocks[1].payload, secondPayload)
+		XCTAssertEqual(Data(image.blocks[1].payload), secondPayload)
 		XCTAssertEqual(image.blocks[1].pauseAfterBlockCycles, 875_000)
 	}
 
@@ -476,7 +476,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 		let turboBlock = image.blocks[0]
 		XCTAssertEqual(turboBlock.signalKind, .data)
-		XCTAssertEqual(turboBlock.signalBytes, turboData)
+		XCTAssertEqual(Data(turboBlock.signalBytes), turboData)
 		XCTAssertEqual(turboBlock.pauseAfterBlockCycles, 875_000)
 		XCTAssertFalse(turboBlock.supportsFastLoadTrap)
 		XCTAssertEqual(turboBlock.dataTimings?.pilotPulseCycles, 3_333)
@@ -484,7 +484,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 		let pureDataBlock = image.blocks[1]
 		XCTAssertEqual(pureDataBlock.signalKind, .data)
-		XCTAssertEqual(pureDataBlock.signalBytes, pureData)
+		XCTAssertEqual(Data(pureDataBlock.signalBytes), pureData)
 		XCTAssertEqual(pureDataBlock.dataTimings?.pilotPulseCount, 0)
 		XCTAssertEqual(pureDataBlock.dataTimings?.usedBitsInLastByte, 1)
 		XCTAssertEqual(pureDataBlock.pauseAfterBlockCycles, 350_000)
@@ -509,7 +509,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		])
 
 		let image = try ZXTapeImage(data: tzxData)
-		let payloads = image.blocks.filter(\.supportsFastLoadTrap).map(\.payload)
+		let payloads = image.blocks.filter(\.supportsFastLoadTrap).map { Data($0.payload) }
 		XCTAssertEqual(payloads, [calledPayload, mainPayload, loopPayload, loopPayload, finalPayload])
 	}
 
@@ -531,7 +531,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		])
 
 		let image = try ZXTapeImage(data: tzxData)
-		let payloads = image.blocks.filter(\.supportsFastLoadTrap).map(\.payload)
+		let payloads = image.blocks.filter(\.supportsFastLoadTrap).map { Data($0.payload) }
 		XCTAssertEqual(payloads, [optionAPayload, finalPayload])
 	}
 
@@ -556,7 +556,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			data: tzxData,
 			tzxParsingOptions: .init(selectChoicePolicy: .optionIndex(1))
 		)
-		let payloads = image.blocks.filter(\.supportsFastLoadTrap).map(\.payload)
+		let payloads = image.blocks.filter(\.supportsFastLoadTrap).map { Data($0.payload) }
 		XCTAssertEqual(payloads, [optionBPayload, finalPayload])
 	}
 
@@ -568,7 +568,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		])
 
 		let image = try ZXTapeImage(data: tzxData)
-		let parsedPayloads = image.blocks.filter(\.supportsFastLoadTrap).map(\.payload)
+		let parsedPayloads = image.blocks.filter(\.supportsFastLoadTrap).map { Data($0.payload) }
 		XCTAssertEqual(parsedPayloads, [payload])
 	}
 
@@ -582,7 +582,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		])
 
 		let image = try ZXTapeImage(data: tzxData)
-		let payloads = image.blocks.filter(\.supportsFastLoadTrap).map(\.payload)
+		let payloads = image.blocks.filter(\.supportsFastLoadTrap).map { Data($0.payload) }
 		XCTAssertEqual(payloads, [firstPayload, secondPayload])
 	}
 
@@ -599,7 +599,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			data: tzxData,
 			tzxParsingOptions: .init(stopTapeIf48K: true)
 		)
-		let payloads = image.blocks.filter(\.supportsFastLoadTrap).map(\.payload)
+		let payloads = image.blocks.filter(\.supportsFastLoadTrap).map { Data($0.payload) }
 		XCTAssertEqual(payloads, [firstPayload])
 	}
 
@@ -653,7 +653,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		let image = try ZXTapeImage(data: tzxData)
 		let block = try XCTUnwrap(image.blocks.first)
 		XCTAssertEqual(block.signalKind, .directRecording)
-		XCTAssertEqual(block.signalBytes, samples)
+		XCTAssertEqual(Data(block.signalBytes), samples)
 		XCTAssertEqual(block.directSampleCycles, 128)
 		XCTAssertEqual(block.directUsedBitsInLastByte, 4)
 		XCTAssertEqual(block.directSampleCount, 4)
@@ -1140,7 +1140,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		try machine.insertTape(data: tzxData)
 
 		let tape = try XCTUnwrap(machine.makeTapeImage())
-		let payloads = tape.blocks.filter(\.supportsFastLoadTrap).map(\.payload)
+		let payloads = tape.blocks.filter(\.supportsFastLoadTrap).map { Data($0.payload) }
 		XCTAssertEqual(payloads, [Data([0xB2]), Data([0xF0])])
 	}
 
@@ -1506,11 +1506,11 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		let tape = try XCTUnwrap(machine.makeTapeImage())
 		XCTAssertEqual(tape.blocks.count, 1)
 		XCTAssertEqual(tape.blocks[0].flag, 0xFF)
-		XCTAssertEqual(tape.blocks[0].payload, payload)
+		XCTAssertEqual(Data(tape.blocks[0].payload), payload)
 
 		let encoded = try XCTUnwrap(machine.makeTapeData())
 		let decoded = try ZXTapeImage(data: encoded)
-		XCTAssertEqual(decoded.blocks.first?.payload, payload)
+		XCTAssertEqual(decoded.blocks.first.map { Data($0.payload) }, payload)
 	}
 
 	func testSpectrumSnapshotRoundTripRestoresRuntimeState() throws {

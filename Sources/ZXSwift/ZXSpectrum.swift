@@ -690,7 +690,7 @@ extension ZXSpectrum {
 
 		// SA-BYTES takes the flag byte in A, the address in IX and the length in DE.
 		let byteCount = Int(machine.cpu.de)
-		var payload = Data()
+		var payload: [UInt8] = []
 		payload.reserveCapacity(byteCount)
 		for index in 0..<byteCount {
 			payload.append(memory.read(machine.cpu.ix &+ UInt16(index)))
@@ -768,6 +768,8 @@ public extension ZXSpectrum {
 		var afAlternate, bcAlternate, deAlternate, hlAlternate: UInt16
 		var ix, iy, sp, pc, wz: UInt16
 		var i, r, interruptMode: UInt8
+		/// Q, missing from snapshots saved before it was modelled.
+		var q: UInt8?
 		var iff1, iff2, isHalted, interruptLine, isNonMaskableInterruptPending, isAfterEI: Bool
 		var cycles: Int
 
@@ -785,6 +787,7 @@ public extension ZXSpectrum {
 			sp = cpu.sp
 			pc = cpu.pc
 			wz = cpu.wz
+			q = cpu.q
 			i = cpu.i
 			r = cpu.r
 			interruptMode = cpu.interruptMode
@@ -811,6 +814,7 @@ public extension ZXSpectrum {
 			cpu.sp = sp
 			cpu.pc = pc
 			cpu.wz = wz
+			cpu.q = q ?? 0
 			cpu.i = i
 			cpu.r = r
 			cpu.interruptMode = interruptMode

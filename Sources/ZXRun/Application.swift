@@ -1698,7 +1698,7 @@ struct ZXRun: AsyncParsableCommand {
 		return value
 	}
 
-	private func write(bytes: Data.SubSequence, to startAddress: UInt16, machine: ZXSpectrum) {
+	private func write(bytes: ArraySlice<UInt8>, to startAddress: UInt16, machine: ZXSpectrum) {
 		var address = startAddress
 		for byte in bytes {
 			machine.memory.write(address, byte)

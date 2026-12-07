@@ -70,8 +70,10 @@ for entry in "${modules[@]}"; do
 		-c -o "$output/$name.o" \
 		"${sources[@]}" > "$output/$name.log" 2>&1
 	then
-		size=$(wc -c < "$output/$name.o" | tr -d ' ')
-		echo "ok      $name ($size bytes of object code)"
+		# The machine code itself: the .o file also holds symbols and
+		# relocations, which never reach flash.
+		size=$(xcrun llvm-size -A "$output/$name.o" | awk '$1 == ".text" { print $2 }')
+		echo "ok      $name ($size bytes of code)"
 	else
 		echo "FAILED  $name"
 		grep -E 'error:' "$output/$name.log" | sed 's/^/        /' | sort -u | head -40

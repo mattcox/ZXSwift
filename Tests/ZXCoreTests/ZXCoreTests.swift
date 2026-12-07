@@ -313,3 +313,67 @@ struct ZXTapeTests {
 		#expect(machine.bus.earHigh && machine.tape.phase == .tone(remainingPulses: 9))
 	}
 }
+
+@Suite("Tape files")
+struct ZXTapeFileTests {
+	/// A TAP block: little-endian length, flag, payload, checksum.
+	private func tapBlock(flag: UInt8, _ payload: [UInt8]) -> [UInt8] {
+		let checksum = payload.reduce(flag, ^)
+		let length = payload.count + 2
+		return [UInt8(length & 0xFF), UInt8(length >> 8), flag] + payload + [checksum]
+	}
+
+	@Test("A TAP file parses from bytes and encodes back to the same bytes")
+	func tapRoundTrip() throws {
+		let file = tapBlock(flag: 0x00, [0x01, 0x02, 0x03]) + tapBlock(flag: 0xFF, [0xAA, 0x55])
+
+		let image = try ZXTapeImage(bytes: file)
+
+		#expect(image.blocks.count == 2)
+		#expect(image.blocks[0].flag == 0x00)
+		#expect(Array(image.blocks[0].payload) == [0x01, 0x02, 0x03])
+		#expect(image.blocks[0].isChecksumValid)
+		#expect(image.blocks[1].flag == 0xFF)
+		#expect(Array(image.blocks[1].payload) == [0xAA, 0x55])
+		#expect(image.blocks[1].isFastLoadTrapCompatible)
+		#expect(image.encodedTAPBytes() == file)
+	}
+
+	@Test("A truncated TAP file throws, naming the byte")
+	func truncatedTAP() {
+		#expect(throws: ZXTapeError(reason: "TAP block at byte 0 declares 5 bytes but file ended early.")) {
+			try ZXTapeImage(bytes: [0x05, 0x00, 0xFF, 0x00])
+		}
+	}
+
+	@Test("A TZX standard-speed block plays the data at the ROM's timings")
+	func tzxStandardBlock() throws {
+		let header: [UInt8] = Array("ZXTape!".utf8) + [0x1A, 1, 20]
+		let block: [UInt8] = [0xFF, 0x01, 0x02]
+		let file = header + [0x10, 0xE8, 0x03, UInt8(block.count), 0x00] + block
+
+		let image = try ZXTapeImage(bytes: file)
+
+		#expect(image.blocks.count == 1)
+		#expect(image.blocks[0].pauseAfterBlockCycles == 3_500_000)
+		#expect(image.blocks[0].signal.body == .data(bytes: block, timings: .standard(pilotPulseCount: 3_223)))
+	}
+
+	@Test("A zlib-compressed CSW block needs the host's inflate")
+	func compressedCSWNeedsInflate() throws {
+		let header: [UInt8] = Array("ZXTape!".utf8) + [0x1A, 1, 20]
+		// Pause 0, 44,100 Hz, Z-RLE, 2 pulses, then the "compressed" stream.
+		let csw: [UInt8] = [0x00, 0x00, 0x44, 0xAC, 0x00, 0x02, 0x02, 0x00, 0x00, 0x00, 0xEE]
+		let file = header + [0x18, UInt8(csw.count), 0x00, 0x00, 0x00] + csw
+
+		#expect(throws: ZXTapeError.self) {
+			try ZXTapeImage(bytes: file)
+		}
+
+		let image = try ZXTapeImage(bytes: file, inflate: { compressed in
+			compressed == [0xEE] ? [10, 20] : nil
+		})
+		#expect(image.blocks[0].signalKind == .pulseSequence)
+		#expect(image.blocks[0].pulseSequence.count == 2)
+	}
+}
