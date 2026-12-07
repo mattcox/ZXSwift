@@ -908,7 +908,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 	}
 
 	func testTapeSignalPlayerEventSequenceActionsDriveExpectedEarLevels() {
-		var player = ZXTapeSignalPlayer()
+		var player = ZXTapePlayer()
 		let block = ZXTapeBlock.eventSequenceBlock(events: [
 			.init(action: .toggle, cycles: 4),
 			.init(action: .keep, cycles: 4),
@@ -917,23 +917,24 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		])
 
 		// Prime first event (toggle from low -> high).
-		let initial = player.advance(cycles: 0, currentBlock: block)
+		player.load(block.signal)
+		let initial = player.advance(cycles: 0)
 		XCTAssertTrue(initial.earHigh)
 		XCTAssertFalse(initial.blockCompleted)
 
-		_ = player.advance(cycles: 4, currentBlock: block) // finish toggle event
-		let afterKeep = player.advance(cycles: 0, currentBlock: block)
+		_ = player.advance(cycles: 4) // finish toggle event
+		let afterKeep = player.advance(cycles: 0)
 		XCTAssertTrue(afterKeep.earHigh)
 
-		_ = player.advance(cycles: 4, currentBlock: block) // finish keep event
-		let afterForceHigh = player.advance(cycles: 0, currentBlock: block)
+		_ = player.advance(cycles: 4) // finish keep event
+		let afterForceHigh = player.advance(cycles: 0)
 		XCTAssertTrue(afterForceHigh.earHigh)
 
-		_ = player.advance(cycles: 4, currentBlock: block) // finish force-high event
-		let afterForceLow = player.advance(cycles: 0, currentBlock: block)
+		_ = player.advance(cycles: 4) // finish force-high event
+		let afterForceLow = player.advance(cycles: 0)
 		XCTAssertFalse(afterForceLow.earHigh)
 
-		let completed = player.advance(cycles: 4, currentBlock: block)
+		let completed = player.advance(cycles: 4)
 		XCTAssertTrue(completed.blockCompleted)
 	}
 
@@ -1436,6 +1437,36 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		}
 
 		XCTAssertEqual(machine.remainingTapeBlocks, 0)
+	}
+
+	func testSpectrumSignalPlaybackPlaysTheBlockItStoppedBefore() throws {
+		// With traps off, playing stops before a block the traps could load,
+		// and restarts when the loader reads the port again. That block must
+		// then play in full, not be taken as already finished.
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: makeInAFeLoopROM()
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		machine.fastTapeTrapPolicy = .disabled
+
+		let tzxData = makeTzxImage(blocks: [
+			makeTzxPureToneBlock(pulseCycles: 64, pulseCount: 16),
+			makeTzxStandardSpeedBlock(flag: 0xFF, payload: Data([0x01]), pauseMilliseconds: 0),
+			makeTzxPureToneBlock(pulseCycles: 64, pulseCount: 2_000)
+		])
+		try machine.insertTape(data: tzxData)
+
+		while machine.remainingTapeBlocks == 3 && machine.totalCycles < 1_000_000 {
+			_ = try machine.step(cycleBudget: 1_000)
+		}
+		XCTAssertEqual(machine.remainingTapeBlocks, 2)
+		let standardBlockStart = machine.totalCycles
+
+		while machine.remainingTapeBlocks == 2 && machine.totalCycles < 20_000_000 {
+			_ = try machine.step(cycleBudget: 10_000)
+		}
+		XCTAssertEqual(machine.remainingTapeBlocks, 1)
+		XCTAssertGreaterThan(machine.totalCycles - standardBlockStart, 3_223 * 2_168, "The data block's pilot tone played")
 	}
 
 	func testSpectrumFastTapeSaveTrapCapturesDataBlock() throws {

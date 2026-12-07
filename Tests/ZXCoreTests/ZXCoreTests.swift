@@ -245,3 +245,71 @@ struct ZXMachineTests {
 		#expect(!machine128.run(for: 1_000).stoppedAtTapeTrap, "ROM 0 is the 128K editor, not BASIC")
 	}
 }
+
+@Suite("Tape")
+struct ZXTapeTests {
+	/// Pilot 4 × 100, syncs 10 and 20, bits of 2 × 30 (0) or 2 × 60 (1).
+	private static let quickTimings = ZXTapeDataTimings(
+		pilotPulseCycles: 100,
+		pilotPulseCount: 4,
+		syncFirstPulseCycles: 10,
+		syncSecondPulseCycles: 20,
+		zeroBitPulseCycles: 30,
+		oneBitPulseCycles: 60,
+		usedBitsInLastByte: 8
+	)
+
+	@Test("The player sends pilot, syncs and two pulses a bit, then finishes")
+	func player() {
+		var player = ZXTapePlayer()
+		player.load(ZXTapeSignal(body: .data(bytes: [0x80], timings: Self.quickTimings), pauseCycles: 0))
+		#expect(player.cyclesUntilNextTransition() == 100)
+		var edges = 0
+		var elapsed = 0
+		while let cycles = player.cyclesUntilNextTransition() {
+			let before = player.earHigh
+			let result = player.advance(cycles: cycles)
+			elapsed += result.cyclesConsumed
+			edges += player.earHigh != before ? 1 : 0
+		}
+		#expect(player.isBlockCompleted)
+		#expect(edges == 4 + 2 + 16)
+		#expect(elapsed == 400 + 10 + 20 + 2 * 60 + 7 * 2 * 30)
+	}
+
+	@Test("A standard header has the ROM's long pilot")
+	func standard() {
+		var player = ZXTapePlayer()
+		player.load(.standard(bytes: [0x00, 0x01, 0x01], pauseCycles: 3_500_000))
+		#expect(player.phase == .dataPilot(remainingPulses: 8_063))
+		#expect(player.cyclesUntilNextTransition() == 2_168)
+	}
+
+	@Test("A playing tape flips EAR inside a run, and the run stops when the block ends")
+	func machineEdges() {
+		var machine = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K))
+		machine.loadTapeBlock(ZXTapeSignal(body: .data(bytes: [0x80], timings: Self.quickTimings), pauseCycles: 0))
+		machine.startTape()
+		#expect(!machine.bus.earHigh)
+
+		// NOPs: the first edge at T 100 shows after the instruction reaching it.
+		_ = machine.run(for: 100)
+		#expect(machine.bus.earHigh && machine.bus.input(0x7FFE, at: machine.cycles) & 0x40 != 0)
+
+		let result = machine.run(for: 10_000)
+		#expect(result.endedTapeBlock && machine.isTapeBlockFinished)
+		#expect(machine.cycles == 972, "The block's 970 T-states, to the next NOP boundary")
+		#expect(!machine.bus.earHigh, "22 edges: back where it started")
+	}
+
+	@Test("A stopped tape holds its level and its place")
+	func stopped() {
+		var machine = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K))
+		machine.loadTapeBlock(ZXTapeSignal(body: .tone(pulseCycles: 50, pulseCount: 10), pauseCycles: 0))
+		_ = machine.run(for: 1_000)
+		#expect(!machine.bus.earHigh && machine.tape.phase == .tone(remainingPulses: 10))
+		machine.startTape()
+		_ = machine.run(for: 52)
+		#expect(machine.bus.earHigh && machine.tape.phase == .tone(remainingPulses: 9))
+	}
+}

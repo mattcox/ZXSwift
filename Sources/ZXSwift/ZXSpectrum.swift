@@ -72,16 +72,31 @@ public final class ZXSpectrum {
 	private var pendingAudio: AudioBuffer<Int16>?
 	private var hostFrames: HostFrameBudget
 	private var tapeDeck = ZXTapeDeck()
-	private var tapeSignalPlayer = ZXTapeSignalPlayer()
-	private var tapePlaybackActive: Bool = false
 	private var tapeHasNonFastLoadBlocks: Bool = false
 	private var tapeReadActivityScore: Int = 0
 	private var tapeRuntimeDiagnostics = ZXTapeRuntimeDiagnostics()
 	private var pendingInputEvents: [ZXInputEvent] = []
 
-	/// The tape deck revision the idle tape signal was last synchronised to,
-	/// or `nil` when it needs synchronising.
-	private var idleTapeSignalRevision: Int?
+	/// The block the machine's tape player has loaded, and the deck revision
+	/// that was checked at, so a deck change loads the new current block.
+	private var loadedTapeBlock: ZXTapeBlock?
+	private var loadedTapeRevision: Int?
+
+	/// Whether the tape is moving. The machine plays it; this starts and stops
+	/// it.
+	private var tapePlaybackActive: Bool {
+		get {
+			machine.isTapePlaying
+		}
+		set {
+			if newValue {
+				machine.startTape()
+			}
+			else {
+				machine.stopTape()
+			}
+		}
+	}
 	public var tzxSelectChoicePolicy: ZXTapeImage.TZXSelectChoicePolicy
 	public var fastTapeTrapPolicy: ZXFastTapeTrapPolicy = .enabled
 	@available(*, deprecated, message: "Use fastTapeTrapPolicy instead.")
@@ -223,14 +238,14 @@ public final class ZXSpectrum {
 		tapeHasNonFastLoadBlocks = tape.blocks.contains(where: { !$0.isFastLoadTrapCompatible })
 		tapeDeck.insert(tape)
 		tapePlaybackActive = false
-		updateTapeEarInputSignal(forCycles: 0)
+		syncTapeBlock()
 	}
 
 	public func ejectTape() {
 		tapeDeck.eject()
 		tapePlaybackActive = false
 		tapeHasNonFastLoadBlocks = false
-		updateTapeEarInputSignal(forCycles: 0)
+		syncTapeBlock()
 	}
 
 	public func makeTapeImage() -> ZXTapeImage? {
@@ -377,7 +392,7 @@ extension ZXSpectrum: ClockedMachine {
 		}
 
 		flushInputEvents()
-		updateTapeEarInputSignal(forCycles: 0)
+		syncTapeBlock()
 
 		let framesBefore = machine.frameCount
 		var cyclesExecuted = 0
@@ -441,7 +456,7 @@ extension ZXSpectrum: ClockedMachine {
 			if executeFastTapeSaveTrapIfNeeded() || executeFastTapeLoadTrapIfNeeded() {
 				let trapCycles = Self.fastTapeLoadTrapCycles
 				machine.idle(for: trapCycles)
-				updateTapeEarInputSignal(forCycles: trapCycles)
+				finishTapeBlocks()
 				return trapCycles
 			}
 			// Not a load or save the trap can do: run the ROM routine.
@@ -452,19 +467,15 @@ extension ZXSpectrum: ClockedMachine {
 			return runOneInstruction()
 		}
 
-		var slice = limit
-		if tapePlaybackActive {
-			slice = min(slice, nextTapeTransitionDeadlineCycles())
-		}
 		machine.stopsAtTapeTraps = fastTapeTrapsActive
-		let result = machine.run(for: slice)
-		updateTapeEarInputSignal(forCycles: result.cycles)
+		let result = machine.run(for: limit)
+		finishTapeBlocks()
 		return result.cycles
 	}
 
 	private func runOneInstruction() -> Int {
 		let cycles = machine.step()
-		updateTapeEarInputSignal(forCycles: cycles)
+		finishTapeBlocks()
 		return cycles
 	}
 }
@@ -481,19 +492,6 @@ extension ZXSpectrum {
 			case .disabled:
 				return false
 		}
-	}
-
-	private func nextTapeTransitionDeadlineCycles() -> Int {
-		guard tapePlaybackActive else {
-			return Int.max
-		}
-		guard let currentBlock = tapeDeck.currentBlock else {
-			return Int.max
-		}
-		guard let cycles = tapeSignalPlayer.cyclesUntilNextTransition(currentBlock: currentBlock) else {
-			return Int.max
-		}
-		return max(1, cycles)
 	}
 
 	/// Starts the tape playing once a loader seems to be reading it, and
@@ -551,49 +549,46 @@ extension ZXSpectrum {
 		}
 	}
 
-	private func updateTapeEarInputSignal(forCycles cycles: Int) {
-		guard tapePlaybackActive else {
-			// While idle, the player's output only changes when the deck does,
-			// so skip the work (which compares whole tape blocks) if nothing
-			// has changed since the last idle update.
-			guard idleTapeSignalRevision != tapeDeck.revision else {
-				return
-			}
-			idleTapeSignalRevision = tapeDeck.revision
-			let idleResult = tapeSignalPlayer.advance(cycles: 0, currentBlock: tapeDeck.currentBlock)
-			machine.bus.earHigh = idleResult.earHigh
+	/// Loads the deck's current block into the machine's tape player, if the
+	/// deck has changed since it was loaded.
+	private func syncTapeBlock() {
+		guard loadedTapeRevision != tapeDeck.revision else {
 			return
 		}
+		loadedTapeRevision = tapeDeck.revision
+		let block = tapeDeck.currentBlock
+		guard block != loadedTapeBlock else {
+			return
+		}
+		loadedTapeBlock = block
+		machine.loadTapeBlock(block?.signal)
+	}
 
-		idleTapeSignalRevision = nil // the player is moving; resync when idle again
-		var remainingCycles = max(0, cycles)
-		var latestEarHigh = true
+	/// Moves the deck on past each block the machine's tape has finished.
+	/// Playing stops before a block the traps can load, and at the end of the
+	/// tape.
+	private func finishTapeBlocks() {
 		var iterationGuard = 0
-
-		while iterationGuard < 4_096 {
+		while machine.isTapeBlockFinished && iterationGuard < 4_096 {
 			iterationGuard += 1
-			let result = tapeSignalPlayer.advance(cycles: remainingCycles, currentBlock: tapeDeck.currentBlock)
-			latestEarHigh = result.earHigh
-			if remainingCycles > 0 {
-				remainingCycles = max(0, remainingCycles - result.cyclesConsumed)
-			}
-
-			guard result.blockCompleted else {
-				break
-			}
 			_ = tapeDeck.consumeNextBlock()
-			if let nextBlock = tapeDeck.currentBlock, nextBlock.isFastLoadTrapCompatible {
+			let stopsForTraps = tapeDeck.currentBlock?.isFastLoadTrapCompatible ?? false
+			if stopsForTraps {
 				tapePlaybackActive = false
 				tapeReadActivityScore = 0
+			}
+			// Load even a block identical to the one just finished. A playing
+			// tape carries straight on into it.
+			loadedTapeBlock = nil
+			syncTapeBlock()
+			if stopsForTraps {
 				break
 			}
 		}
-		if tapeDeck.remainingBlocks == 0 {
+		if tapeDeck.remainingBlocks == 0 && tapePlaybackActive {
 			tapePlaybackActive = false
 			tapeReadActivityScore = 0
 		}
-
-		machine.bus.earHigh = latestEarHigh
 	}
 
 	/// Loads (or verifies) a block straight into memory when the CPU reaches
@@ -628,7 +623,7 @@ extension ZXSpectrum {
 		}
 		tapeRuntimeDiagnostics.fastLoadTrapConsumedBlocks &+= 1
 		armSignalPlaybackForFollowingNonFastBlockIfNeeded()
-		updateTapeEarInputSignal(forCycles: 0)
+		syncTapeBlock()
 
 		// LD-BYTES takes the flag byte in A, the address in IX, the length in
 		// DE, and loads if carry is set (verifies if clear).
@@ -702,7 +697,7 @@ extension ZXSpectrum {
 		}
 
 		tapeDeck.append(flag: machine.cpu.a, payload: payload)
-		updateTapeEarInputSignal(forCycles: 0)
+		syncTapeBlock()
 		tapeRuntimeDiagnostics.lastTransferredBytes = UInt16(clamping: byteCount)
 		completeFastTapeLoad(success: true, bytesTransferred: byteCount)
 		return true
@@ -728,19 +723,18 @@ extension ZXSpectrum {
 extension ZXSpectrum: Resettable {
 	public func reset() {
 		machine.reset()
-		idleTapeSignalRevision = nil
+		loadedTapeBlock = nil
+		loadedTapeRevision = nil
 		totalCycles = 0
 		pendingFrame = nil
 		pendingAudio = nil
 		hostFrames = HostFrameBudget(cyclesPerSecond: model.cpuClockHz, framesPerSecond: 60)
 		tapeDeck.eject()
-		tapeSignalPlayer.reset()
-		tapePlaybackActive = false
 		tapeHasNonFastLoadBlocks = false
 		tapeReadActivityScore = 0
 		tapeRuntimeDiagnostics = ZXTapeRuntimeDiagnostics()
 		pendingInputEvents.removeAll(keepingCapacity: false)
-		updateTapeEarInputSignal(forCycles: 0)
+		syncTapeBlock()
 	}
 }
 
@@ -760,8 +754,10 @@ public extension ZXSpectrum {
 		let tapeReadActivityScore: Int
 		let fastTapeTrapPolicy: ZXFastTapeTrapPolicy
 		let tapeDeckSnapshot: ZXTapeDeck.Snapshot
-		let tapeSignalPlayerSnapshot: ZXTapeSignalPlayer.Snapshot
+		let tapePlayer: ZXTapePlayer
 		let tapePlaybackActive: Bool
+		let tapeCycle: Int
+		let tapeBlockFinished: Bool
 		let tapeRuntimeDiagnostics: ZXTapeRuntimeDiagnostics
 		let pendingInputEvents: [ZXInputEvent]
 	}
@@ -888,8 +884,10 @@ extension ZXSpectrum: SnapshotCodableMachine {
 			tapeReadActivityScore: tapeReadActivityScore,
 			fastTapeTrapPolicy: fastTapeTrapPolicy,
 			tapeDeckSnapshot: tapeDeck.makeSnapshot(),
-			tapeSignalPlayerSnapshot: tapeSignalPlayer.makeSnapshot(),
-			tapePlaybackActive: tapePlaybackActive,
+			tapePlayer: machine.tape,
+			tapePlaybackActive: machine.isTapePlaying,
+			tapeCycle: machine.tapeCycle,
+			tapeBlockFinished: machine.isTapeBlockFinished,
 			tapeRuntimeDiagnostics: tapeRuntimeDiagnostics,
 			pendingInputEvents: pendingInputEvents
 		)
@@ -947,7 +945,6 @@ extension ZXSpectrum: SnapshotCodableMachine {
 		restored.video.nextRow = hardware.videoNextRow
 		machine = restored
 
-		idleTapeSignalRevision = nil
 		totalCycles = snapshot.totalCycles
 		pendingFrame = snapshot.pendingFrame
 		pendingAudio = snapshot.pendingAudio
@@ -957,10 +954,16 @@ extension ZXSpectrum: SnapshotCodableMachine {
 		fastTapeTrapPolicy = snapshot.fastTapeTrapPolicy
 		try tapeDeck.restore(snapshot: snapshot.tapeDeckSnapshot)
 		tapeHasNonFastLoadBlocks = snapshot.tapeDeckSnapshot.blocks.contains(where: { !$0.isFastLoadTrapCompatible })
-		tapeSignalPlayer.restore(snapshot: snapshot.tapeSignalPlayerSnapshot)
-		tapePlaybackActive = snapshot.tapePlaybackActive
+		machine.restoreTape(
+			snapshot.tapePlayer,
+			playing: snapshot.tapePlaybackActive,
+			cycle: snapshot.tapeCycle,
+			blockFinished: snapshot.tapeBlockFinished
+		)
+		loadedTapeBlock = tapeDeck.currentBlock
+		loadedTapeRevision = tapeDeck.revision
 		tapeRuntimeDiagnostics = snapshot.tapeRuntimeDiagnostics
 		pendingInputEvents = snapshot.pendingInputEvents
-		updateTapeEarInputSignal(forCycles: 0)
+		syncTapeBlock()
 	}
 }

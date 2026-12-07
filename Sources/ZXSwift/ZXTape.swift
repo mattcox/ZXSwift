@@ -1320,51 +1320,6 @@ public struct ZXTapeImage: Equatable, Sendable, Codable {
 	}
 }
 
-public struct ZXTapeDataTimings: Equatable, Sendable, Codable {
-	public let pilotPulseCycles: Int
-	public let pilotPulseCount: Int
-	public let syncFirstPulseCycles: Int
-	public let syncSecondPulseCycles: Int
-	public let zeroBitPulseCycles: Int
-	public let oneBitPulseCycles: Int
-	public let usedBitsInLastByte: Int
-
-	public init(
-		pilotPulseCycles: Int,
-		pilotPulseCount: Int,
-		syncFirstPulseCycles: Int,
-		syncSecondPulseCycles: Int,
-		zeroBitPulseCycles: Int,
-		oneBitPulseCycles: Int,
-		usedBitsInLastByte: Int
-	) {
-		self.pilotPulseCycles = max(0, pilotPulseCycles)
-		self.pilotPulseCount = max(0, pilotPulseCount)
-		self.syncFirstPulseCycles = max(0, syncFirstPulseCycles)
-		self.syncSecondPulseCycles = max(0, syncSecondPulseCycles)
-		self.zeroBitPulseCycles = max(0, zeroBitPulseCycles)
-		self.oneBitPulseCycles = max(0, oneBitPulseCycles)
-		self.usedBitsInLastByte = min(max(usedBitsInLastByte, 1), 8)
-	}
-}
-
-public enum ZXTapeSignalAction: String, Equatable, Sendable, Codable {
-	case keep
-	case toggle
-	case forceLow
-	case forceHigh
-}
-
-public struct ZXTapeSignalEvent: Equatable, Sendable, Codable {
-	public let action: ZXTapeSignalAction
-	public let cycles: Int
-
-	public init(action: ZXTapeSignalAction, cycles: Int) {
-		self.action = action
-		self.cycles = max(1, cycles)
-	}
-}
-
 public enum ZXTapeSignalKind: String, Equatable, Sendable, Codable {
 	case data
 	case tone
@@ -1662,6 +1617,35 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 		)
 	}
 
+	/// The block as the signal the machine's tape player sends.
+	var signal: ZXTapeSignal {
+		let body: ZXTapeSignal.Body
+		switch signalKind {
+			case .data:
+				if let dataTimings, !signalBytes.isEmpty {
+					body = .data(bytes: [UInt8](signalBytes), timings: dataTimings)
+				}
+				else {
+					body = .silence
+				}
+			case .tone:
+				body = .tone(pulseCycles: tonePulseCycles, pulseCount: tonePulseCount)
+			case .pulseSequence:
+				body = .pulses(pulseSequence)
+			case .eventSequence:
+				body = .events(signalEvents)
+			case .pause:
+				body = .silence
+			case .directRecording:
+				body = .directRecording(
+					samples: [UInt8](signalBytes),
+					usedBitsInLastByte: directUsedBitsInLastByte,
+					sampleCycles: directSampleCycles
+				)
+		}
+		return ZXTapeSignal(body: body, pauseCycles: pauseAfterBlockCycles, initialEarHigh: initialEarHigh)
+	}
+
 	var directSampleCount: Int {
 		guard signalKind == .directRecording else {
 			return 0
@@ -1670,20 +1654,6 @@ public struct ZXTapeBlock: Equatable, Sendable, Codable {
 			return 0
 		}
 		return ((signalBytes.count - 1) * 8) + directUsedBitsInLastByte
-	}
-
-	func directSampleLevel(at sampleIndex: Int) -> Bool? {
-		guard signalKind == .directRecording else {
-			return nil
-		}
-		guard sampleIndex >= 0 && sampleIndex < directSampleCount else {
-			return nil
-		}
-		let byteIndex = sampleIndex / 8
-		let bitIndex = sampleIndex % 8
-		let byte = signalBytes[signalBytes.startIndex + byteIndex]
-		let mask = UInt8(0x80 >> bitIndex)
-		return (byte & mask) != 0
 	}
 
 	static func pauseCycles(milliseconds: Int) -> Int {

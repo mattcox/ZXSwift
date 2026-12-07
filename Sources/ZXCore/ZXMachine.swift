@@ -22,6 +22,10 @@ import Z80Core
 ///   CPU's T-state count starts again at 0 for the next frame. Runs stop here,
 ///   so the host can take the frame before the next one draws over it.
 ///
+/// While the tape plays, each of its edges is an event too: the EAR level
+/// changes after the instruction that reaches it. Runs stop when a block
+/// finishes, so the host can load the next one.
+///
 /// Between events the loop does nothing but step the CPU: contention, paging,
 /// ports and sound all happen inside the bus, at the moment of each access.
 public struct ZXMachine: Sendable {
@@ -40,6 +44,23 @@ public struct ZXMachine: Sendable {
 	/// Whether ``run(for:)`` stops at the ROM's tape routines, so the host can
 	/// load or save a block instantly instead.
 	public var stopsAtTapeTraps = false
+
+	/// The tape player, which drives EAR.
+	public private(set) var tape = ZXTapePlayer()
+
+	/// Whether the tape is moving. A stopped tape holds its level.
+	public private(set) var isTapePlaying = false
+
+	/// The frame T-state the tape has played up to.
+	public private(set) var tapeCycle = 0
+
+	/// Whether the tape has finished its block. It stays there until the host
+	/// loads the next one or stops the tape.
+	public private(set) var isTapeBlockFinished = false
+
+	/// The frame T-state at which the tape next needs playing: its next edge,
+	/// or never.
+	private var tapeEventCycle = Int.max
 
 	/// What happens next in the frame, and when.
 	public private(set) var nextEvent = Event.interruptEnd
@@ -63,6 +84,9 @@ public struct ZXMachine: Sendable {
 		/// Whether the run stopped early because the frame ended: ``video``'s
 		/// frame is finished.
 		public var endedFrame: Bool
+
+		/// Whether the run stopped early because the tape finished a block.
+		public var endedTapeBlock: Bool
 	}
 
 	/// A machine as at power-on, with `rom` (the model's ROM image) in place.
@@ -82,6 +106,8 @@ public struct ZXMachine: Sendable {
 		cpu.cycles = 0
 		bus.reset()
 		frameCount = 0
+		stopTape()
+		tape = ZXTapePlayer()
 		startFrame()
 	}
 
@@ -93,13 +119,13 @@ public struct ZXMachine: Sendable {
 	// MARK: - Running
 
 	/// Runs whole instructions until at least `count` T-states have passed.
-	/// Stops early at the end of the frame, and before a tape trap if
-	/// ``stopsAtTapeTraps`` is set.
+	/// Stops early at the end of the frame, when the tape finishes a block,
+	/// and before a tape trap if ``stopsAtTapeTraps`` is set.
 	public mutating func run(for count: Int) -> RunResult {
 		var elapsed = 0
 		while elapsed < count {
 			let start = cpu.cycles
-			let limit = min(start &+ (count &- elapsed), nextEventCycle)
+			let limit = min(start &+ (count &- elapsed), nextEventCycle, tapeEventCycle)
 			let stoppedAtTrap: Bool
 			if stopsAtTapeTraps {
 				stoppedAtTrap = runUntilTapeTrap(before: limit)
@@ -110,11 +136,16 @@ public struct ZXMachine: Sendable {
 			}
 			elapsed &+= cpu.cycles &- start
 			let endedFrame = handleDueEvents()
-			if stoppedAtTrap || endedFrame {
-				return RunResult(cycles: elapsed, stoppedAtTapeTrap: stoppedAtTrap, endedFrame: endedFrame)
+			if stoppedAtTrap || endedFrame || isTapeBlockFinished {
+				return RunResult(
+					cycles: elapsed,
+					stoppedAtTapeTrap: stoppedAtTrap,
+					endedFrame: endedFrame,
+					endedTapeBlock: isTapeBlockFinished
+				)
 			}
 		}
-		return RunResult(cycles: elapsed, stoppedAtTapeTrap: false, endedFrame: false)
+		return RunResult(cycles: elapsed, stoppedAtTapeTrap: false, endedFrame: false, endedTapeBlock: false)
 	}
 
 	/// Runs exactly one instruction (or accepts one interrupt), ignoring tape
@@ -153,6 +184,9 @@ public struct ZXMachine: Sendable {
 	/// Handles every event that is due, and returns whether the frame ended.
 	@discardableResult
 	private mutating func handleDueEvents() -> Bool {
+		if cpu.cycles >= tapeEventCycle {
+			playTape()
+		}
 		var endedFrame = false
 		while cpu.cycles >= nextEventCycle {
 			switch nextEvent {
@@ -198,6 +232,10 @@ public struct ZXMachine: Sendable {
 
 		cpu.cycles -= length
 		bus.sound.frameDidEnd(cycles: length)
+		tapeCycle -= length
+		if tapeEventCycle != Int.max {
+			tapeEventCycle -= length
+		}
 		startFrame()
 	}
 
@@ -205,6 +243,78 @@ public struct ZXMachine: Sendable {
 		cpu.interruptLine = true
 		nextEvent = .interruptEnd
 		nextEventCycle = model.interruptLength
+	}
+
+	// MARK: - Tape
+
+	/// Loads the tape's next block, or empties it for `nil`, and sets EAR to
+	/// the block's starting level. A playing tape carries on from where the
+	/// last block finished, so no time is lost between blocks.
+	public mutating func loadTapeBlock(_ signal: ZXTapeSignal?) {
+		tape.load(signal)
+		isTapeBlockFinished = false
+		playTape()
+	}
+
+	/// Starts the tape moving from now.
+	public mutating func startTape() {
+		guard !isTapePlaying else {
+			return
+		}
+		isTapePlaying = true
+		isTapeBlockFinished = false
+		tapeCycle = cpu.cycles
+		scheduleTape()
+	}
+
+	/// Stops the tape where it is.
+	public mutating func stopTape() {
+		isTapePlaying = false
+		isTapeBlockFinished = false
+		tapeEventCycle = Int.max
+	}
+
+	/// Plays the tape up to now, sets EAR, and works out when it next needs
+	/// playing.
+	private mutating func playTape() {
+		let elapsed = isTapePlaying ? cpu.cycles - tapeCycle : 0
+		let result = tape.advance(cycles: elapsed)
+		bus.earHigh = result.earHigh
+		guard isTapePlaying else {
+			return
+		}
+		tapeCycle += result.cyclesConsumed
+		if result.blockCompleted {
+			isTapeBlockFinished = true
+			tapeEventCycle = Int.max
+		}
+		else {
+			scheduleTape()
+		}
+	}
+
+	private mutating func scheduleTape() {
+		if let cycles = tape.cyclesUntilNextTransition() {
+			tapeEventCycle = tapeCycle + cycles
+		}
+		else {
+			// Finished (due now), or nothing to play.
+			tapeEventCycle = tape.isBlockCompleted ? tapeCycle : Int.max
+		}
+	}
+
+	/// Puts back the tape from a snapshot.
+	public mutating func restoreTape(_ player: ZXTapePlayer, playing: Bool, cycle: Int, blockFinished: Bool) {
+		tape = player
+		isTapePlaying = playing
+		tapeCycle = cycle
+		isTapeBlockFinished = blockFinished
+		if playing && !blockFinished {
+			scheduleTape()
+		}
+		else {
+			tapeEventCycle = Int.max
+		}
 	}
 
 	/// Puts back the frame events from a snapshot.
