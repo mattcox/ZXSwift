@@ -56,7 +56,12 @@ let package = Package(
 		// The Spectrum itself, kept free of Foundation so it builds in
 		// Embedded Swift for the hardware box. Grows as parts become clean.
 		.target(
-			name: "ZXCore"
+			name: "ZXCore",
+			dependencies: [
+				"AY38910",
+				"EmulatorKit",
+				.product(name: "Z80Core", package: "Z80")
+			]
 		),
 		.target(
 			name: "ZXSwift",
@@ -64,7 +69,7 @@ let package = Package(
 				"AY38910",
 				"ZXCore",
 				"EmulatorKit",
-				"Z80"
+				.product(name: "Z80Core", package: "Z80")
 			],
 			resources: [
 				.process("ROMs")
@@ -81,8 +86,7 @@ let package = Package(
 			name: "ZXRun",
 			dependencies: [
 				.product(name: "ArgumentParser", package: "swift-argument-parser"),
-				"ZXSwift",
-				"Z80"
+				"ZXSwift"
 			]
 		),
 		// Scripted, deterministic workloads shared by the benchmark and the
@@ -109,7 +113,15 @@ let package = Package(
 			dependencies: [
 				.product(name: "EmulatorTesting", package: "EmulatorKit"),
 				"ZXSwift",
-				"ZXScenarios"
+				"ZXScenarios",
+				.product(name: "Z80Core", package: "Z80")
+			]
+		),
+		.testTarget(
+			name: "ZXCoreTests",
+			dependencies: [
+				"ZXCore",
+				.product(name: "Z80Core", package: "Z80")
 			]
 		),
     ]

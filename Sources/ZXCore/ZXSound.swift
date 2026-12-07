@@ -1,0 +1,99 @@
+//
+//  ZXSound.swift
+//  ZXCore
+//
+//  Copyright © 2026 Matt Cox. All rights reserved.
+//
+
+import AY38910
+import EmulatorKit
+
+/// The beeper and, on the 128K, the AY chip, mixed into 44.1 kHz mono samples.
+///
+/// Samples are made lazily: nothing happens per instruction. Just before the
+/// sound changes (the beeper bit flips, or an AY register is written), the
+/// samples up to that moment are made with the old sound, so each change
+/// lands on the right sample. The machine also catches up at the end of every
+/// frame.
+public struct ZXSound: Sendable {
+	public static let sampleRate = 44_100
+
+	/// Bit 4 of the ULA port: the speaker.
+	public private(set) var beeperHigh = false
+
+	/// The 128K's sound chip, clocked at half the CPU clock.
+	public var ay: AY38910?
+
+	/// Samples made and not yet taken by the host.
+	public var samples: [Int16] = []
+
+	/// Spaces the samples evenly in CPU T-states.
+	public var sampleClock: RateConverter
+
+	/// The frame T-state of the next sample.
+	public var nextSampleCycle: Int
+
+	/// The frame T-state the AY has been run up to.
+	public var ayCycle = 0
+
+	public init(model: Model) {
+		ay = model == .spectrum128k ? AY38910(clockDivider: 2) : nil
+		var clock = RateConverter(sourceRate: model.cpuClockHz, targetRate: Self.sampleRate)
+		nextSampleCycle = clock.nextInterval()
+		sampleClock = clock
+		samples.reserveCapacity(2 * Self.sampleRate / 50)
+	}
+
+	/// Silences everything and forgets any samples not taken.
+	public mutating func reset() {
+		beeperHigh = false
+		ay?.reset()
+		samples.removeAll(keepingCapacity: true)
+	}
+
+	/// Sets the speaker from the ULA port, at frame T-state `cycle`.
+	public mutating func setBeeper(_ high: Bool, at cycle: Int) {
+		guard high != beeperHigh else {
+			return
+		}
+		catchUp(to: cycle)
+		beeperHigh = high
+	}
+
+	/// Puts back the speaker level from a snapshot.
+	public mutating func restoreBeeper(_ high: Bool) {
+		beeperHigh = high
+	}
+
+	/// Writes the AY's selected register at frame T-state `cycle`.
+	public mutating func writeAYRegister(_ value: UInt8, at cycle: Int) {
+		catchUp(to: cycle)
+		ay?.writeSelectedRegister(value)
+	}
+
+	/// Makes every sample due up to frame T-state `cycle`.
+	public mutating func catchUp(to cycle: Int) {
+		while nextSampleCycle <= cycle {
+			if ay != nil {
+				ay?.advance(cycles: nextSampleCycle - ayCycle)
+				ayCycle = nextSampleCycle
+			}
+			samples.append(mixedSample())
+			nextSampleCycle += sampleClock.nextInterval()
+		}
+	}
+
+	/// Moves the timeline back by a frame, when the machine starts a new one.
+	public mutating func frameDidEnd(cycles: Int) {
+		nextSampleCycle -= cycles
+		ayCycle -= cycles
+	}
+
+	/// The speaker and the AY mixed. The speaker is a square wave at ±0.75.
+	private func mixedSample() -> Int16 {
+		let beeper = beeperHigh ? 0.75 : -0.75
+		let chip = ay?.mixedSample() ?? 0
+		let mixed = max(-1.0, min(1.0, beeper * 0.55 + chip * 0.45))
+		return Int16((mixed * 14_000).rounded())
+	}
+}

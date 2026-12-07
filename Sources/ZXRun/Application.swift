@@ -9,7 +9,6 @@ import ArgumentParser
 import EmulatorKit
 import Foundation
 import ZXSwift
-import Z80
 
 @main
 struct ZXRun: AsyncParsableCommand {
@@ -838,10 +837,10 @@ struct ZXRun: AsyncParsableCommand {
 		if let cycles {
 			if trace {
 				while totalCycles < cycles {
-					let pcBefore = machine.processor.registers.PC.value
-					let consumed = try machine.processor.step(using: machine)
+					let pcBefore = machine.cpu.pc
+					let consumed = machine.stepInstruction()
 					totalCycles += consumed
-					let pcAfter = machine.processor.registers.PC.value
+					let pcAfter = machine.cpu.pc
 					print(String(format: "PC:%04X -> %04X  cycles:+%d  total:%d", pcBefore, pcAfter, consumed, totalCycles))
 				}
 			}
@@ -972,7 +971,7 @@ struct ZXRun: AsyncParsableCommand {
 		let hash = computeHash ? checkpointHashString(for: machine) : nil
 		return RunSummary(
 			totalCycles: totalCycles,
-			programCounter: machine.processor.registers.PC.value,
+			programCounter: machine.cpu.pc,
 			checkpointHash: hash,
 			observedFrameHashes: observedFrameHashes
 		)
@@ -1113,25 +1112,25 @@ struct ZXRun: AsyncParsableCommand {
 			add(UInt8(truncatingIfNeeded: scalar.value))
 		}
 
-		let registers = machine.processor.registers
-		add(registers.PC.value)
-		add(registers.SP.value)
-		add(registers.AF.value)
-		add(registers.BC.value)
-		add(registers.DE.value)
-		add(registers.HL.value)
-		add(registers.IX.value)
-		add(registers.IY.value)
-		add(registers.I.value)
-		add(registers.R.value)
-		add(registers.F.rawValue)
+		let cpu = machine.cpu
+		add(cpu.pc)
+		add(cpu.sp)
+		add(cpu.af)
+		add(cpu.bc)
+		add(cpu.de)
+		add(cpu.hl)
+		add(cpu.ix)
+		add(cpu.iy)
+		add(cpu.i)
+		add(cpu.r)
+		add(cpu.f)
 
-		add(machine.processor.interruptMode.rawValue)
-		add(machine.processor.maskableInterruptsEnabled ? UInt8(1) : UInt8(0))
-		add(machine.processor.maskableInterruptsShadowEnabled ? UInt8(1) : UInt8(0))
-		add(UInt8(clamping: machine.processor.deferredInterruptEnableSteps))
-		add(machine.processor.isHalted ? UInt8(1) : UInt8(0))
-		add(machine.processor.pendingMaskableInterrupt ? UInt8(1) : UInt8(0))
+		add(cpu.interruptMode)
+		add(cpu.iff1 ? UInt8(1) : UInt8(0))
+		add(cpu.iff2 ? UInt8(1) : UInt8(0))
+		add(cpu.isAfterEI ? UInt8(1) : UInt8(0))
+		add(cpu.isHalted ? UInt8(1) : UInt8(0))
+		add(cpu.interruptLine ? UInt8(1) : UInt8(0))
 		add(machine.borderColor)
 		add(UInt16(clamping: machine.remainingTapeBlocks))
 		add(machine.totalCycles)
@@ -1418,15 +1417,15 @@ struct ZXRun: AsyncParsableCommand {
 	}
 
 	private func printStatus(machine: ZXSpectrum) {
-		let r = machine.processor.registers
-		let iMode = machine.processor.interruptMode.rawValue
-		let iff1 = machine.processor.maskableInterruptsEnabled ? "1" : "0"
-		let iff2 = machine.processor.maskableInterruptsShadowEnabled ? "1" : "0"
-		let halted = machine.processor.isHalted ? "yes" : "no"
+		let r = machine.cpu
+		let iMode = r.interruptMode
+		let iff1 = r.iff1 ? "1" : "0"
+		let iff2 = r.iff2 ? "1" : "0"
+		let halted = r.isHalted ? "yes" : "no"
 		print(
 			String(
 				format: "PC:%04X SP:%04X AF:%04X BC:%04X DE:%04X HL:%04X IX:%04X IY:%04X",
-				r.PC.value, r.SP.value, r.AF.value, r.BC.value, r.DE.value, r.HL.value, r.IX.value, r.IY.value
+				r.pc, r.sp, r.af, r.bc, r.de, r.hl, r.ix, r.iy
 			)
 		)
 		print("cycles:\(machine.totalCycles)  border:\(machine.borderColor)  tapeBlocks:\(machine.remainingTapeBlocks)")
@@ -1735,17 +1734,7 @@ struct ZXRun: AsyncParsableCommand {
 	}
 
 	private func setProgramCounter(_ address: UInt16, machine: ZXSpectrum) {
-		let trap = machine.processor.makeTrapContext()
-		machine.processor.installTrapContext(
-			.init(
-				programCounter: address,
-				stackPointer: trap.stackPointer,
-				expectedFlag: trap.expectedFlag,
-				destinationAddress: trap.destinationAddress,
-				requestedLength: trap.requestedLength,
-				carrySet: trap.carrySet
-			)
-		)
+		machine.cpu.pc = address
 	}
 
 	private func applyAutoLoadQuickFallbackIfNeeded(

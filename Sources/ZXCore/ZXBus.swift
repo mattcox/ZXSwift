@@ -1,0 +1,130 @@
+//
+//  ZXBus.swift
+//  ZXCore
+//
+//  Copyright © 2026 Matt Cox. All rights reserved.
+//
+
+import EmulatorKit
+import Z80Core
+
+/// Everything the Spectrum's Z80 is wired to: memory, the ULA's port
+/// (keyboard, border, speaker, tape), the Kempston joystick, and on the 128K
+/// the paging port and the AY chip.
+///
+/// Times are frame T-states, as the CPU counts them: the machine starts the
+/// CPU's count again at every frame.
+public struct ZXBus: Z80Bus, Sendable {
+	public var memory: ZXMemory
+
+	public let contention: ZXContention
+
+	/// The keyboard: eight half-rows of five keys, selected by the high byte
+	/// of the ULA port's address.
+	public var keyboard = KeyMatrix(rowCount: 8, columnCount: 5)
+
+	/// What a Kempston interface reads on port `1F`: one bit per direction
+	/// and fire, set while held.
+	public var kempston = ZXKempstonJoystickState()
+
+	/// The border colour, 0–7.
+	public package(set) var borderColor: UInt8 = 0
+
+	/// Bit 3 of the ULA port, which drives the tape output.
+	public package(set) var micHigh = false
+
+	/// The tape signal, read as bit 6 of the ULA port.
+	public var earHigh = true
+
+	/// Reads of the ULA port since the machine's host last cleared it. A
+	/// burst of them is how a game's own tape loader shows itself.
+	public var ulaReadCount = 0
+
+	public var sound: ZXSound
+
+	public init(model: Model, rom: [UInt8]) {
+		memory = ZXMemory(model: model, rom: rom)
+		contention = ZXContention(model: model)
+		sound = ZXSound(model: model)
+	}
+
+	/// Puts the ports and memory back as at power-on, apart from the ROM.
+	public mutating func reset() {
+		memory.reset()
+		keyboard.releaseAllKeys()
+		kempston = []
+		borderColor = 0
+		micHigh = false
+		earHigh = true
+		ulaReadCount = 0
+		sound.reset()
+	}
+
+	// MARK: - Memory
+
+	@inline(__always)
+	public mutating func read(_ address: UInt16, at cycle: Int) -> UInt8 {
+		memory.read(address)
+	}
+
+	@inline(__always)
+	public mutating func write(_ address: UInt16, _ value: UInt8, at cycle: Int) {
+		memory.write(address, value)
+	}
+
+	@inline(__always)
+	public mutating func memoryWaitStates(_ address: UInt16, at cycle: Int) -> Int {
+		memory.isContended(address) ? contention.delay(at: cycle) : 0
+	}
+
+	// MARK: - I/O
+
+	@inline(__always)
+	public mutating func ioWaitStates(_ port: UInt16, at cycle: Int) -> Int {
+		contention.ioWaitStates(port: port, at: cycle, highByteContended: memory.isContended(port))
+	}
+
+	/// Each device answers the port addresses it decodes. Nothing answering
+	/// reads as `FF`.
+	public mutating func input(_ port: UInt16, at cycle: Int) -> UInt8 {
+		if port & 0x0001 == 0 {
+			// The ULA: keys in bits 0–4 (clear when held), the tape in bit 6.
+			ulaReadCount &+= 1
+			let keys = keyboard.read(selectingRows: UInt8(truncatingIfNeeded: port >> 8))
+			return 0xA0 | (earHigh ? 0x40 : 0) | keys
+		}
+		if port & 0x00FF == 0x001F {
+			return kempston.rawValue
+		}
+		if port & 0xC002 == 0xC000, let value = sound.ay?.readSelectedRegister() {
+			// FFFD: the AY's selected register (128K only).
+			return value
+		}
+		return 0xFF
+	}
+
+	public mutating func output(_ port: UInt16, _ value: UInt8, at cycle: Int) {
+		if port & 0x0001 == 0 {
+			borderColor = value & 0x07
+			micHigh = value & 0x08 != 0
+			sound.setBeeper(value & 0x10 != 0, at: cycle)
+		}
+		guard memory.model == .spectrum128k else {
+			return
+		}
+		if port & 0x8002 == 0 {
+			// 7FFD: decoded from A15 and A1 low.
+			memory.writePagingRegister(value)
+		}
+		switch port & 0xC002 {
+			case 0xC000:
+				// FFFD: selects an AY register.
+				sound.ay?.selectRegister(value)
+			case 0x8000:
+				// BFFD: writes it.
+				sound.writeAYRegister(value, at: cycle)
+			default:
+				break
+		}
+	}
+}

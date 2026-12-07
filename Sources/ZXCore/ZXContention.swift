@@ -1,0 +1,135 @@
+//
+//  ZXContention.swift
+//  ZXCore
+//
+//  Copyright © 2026 Matt Cox. All rights reserved.
+//
+
+// The frame timing of each model: when the interrupt fires and when the ULA
+// fights the CPU for memory. Figures from the Fuse emulator and the World of
+// Spectrum FAQ.
+public extension Model {
+	/// T-states per scanline, border included.
+	@inlinable
+	var cyclesPerLine: Int {
+		switch self {
+			case .spectrum16K, .spectrum48K:
+				224
+			case .spectrum128k:
+				228
+		}
+	}
+
+	/// How long the ULA holds the INT line at the start of each frame. An
+	/// instruction must end within it, with interrupts enabled, for the CPU to
+	/// see the interrupt.
+	@inlinable
+	var interruptLength: Int {
+		switch self {
+			case .spectrum16K, .spectrum48K:
+				32
+			case .spectrum128k:
+				36
+		}
+	}
+
+	/// The first T-state of the frame at which the ULA delays the CPU: just
+	/// before it starts fetching the first line of the screen.
+	@inlinable
+	var firstContendedCycle: Int {
+		switch self {
+			case .spectrum16K, .spectrum48K:
+				14_335
+			case .spectrum128k:
+				14_361
+		}
+	}
+}
+
+/// When the ULA makes the CPU wait.
+///
+/// While the ULA draws the 192 lines of the screen, it reads the screen
+/// memory for the first 128 T-states of each line. A CPU access to memory the
+/// ULA shares (`4000`–`7FFF`, and on the 128K the odd RAM banks) during those
+/// T-states is held until the ULA's next free slot. The delay depends only on
+/// where the access falls in the ULA's 8 T-state cycle:
+///
+/// | T-state in the cycle | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+/// |----------------------|---|---|---|---|---|---|---|---|
+/// | Delay                | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 0 |
+///
+/// It is worked out from the frame T-state each time, rather than looked up
+/// in a table, because a table for a whole frame is 70 KB, too much for a
+/// microcontroller's RAM.
+public struct ZXContention: Sendable {
+	@usableFromInline
+	let firstCycle: Int
+
+	@usableFromInline
+	let cyclesPerLine: Int
+
+	/// From the first contended T-state to the end of the screen's last line.
+	@usableFromInline
+	let contendedSpan: Int
+
+	/// T-states of each line in which the ULA reads screen memory.
+	@usableFromInline
+	static let contendedCyclesPerLine = 128
+
+	public init(model: Model) {
+		firstCycle = model.firstContendedCycle
+		cyclesPerLine = model.cyclesPerLine
+		contendedSpan = 192 * model.cyclesPerLine
+	}
+
+	/// The delay for a contended access starting at frame T-state `cycle`.
+	@inlinable
+	public func delay(at cycle: Int) -> Int {
+		let sinceFirst = cycle &- firstCycle
+		guard sinceFirst >= 0 && sinceFirst < contendedSpan else {
+			return 0
+		}
+		let inLine = sinceFirst % cyclesPerLine
+		guard inLine < Self.contendedCyclesPerLine else {
+			return 0
+		}
+		let phase = inLine & 7
+		return phase < 6 ? 6 - phase : 0
+	}
+
+	/// The extra T-states in an I/O cycle starting at `cycle`.
+	///
+	/// An I/O cycle is 4 T-states. The ULA can delay it at two points: when
+	/// the port's high byte, on the address bus from the start, looks like a
+	/// contended memory address, and when the port is the ULA's own (A0 low),
+	/// whose read or write needs the ULA itself. The four combinations, in the
+	/// usual notation (C:n is n T-states after a possible delay, N:n is n
+	/// T-states without one):
+	///
+	/// | High byte contended | ULA port | Pattern           |
+	/// |---------------------|----------|-------------------|
+	/// | no                  | no       | N:4               |
+	/// | no                  | yes      | N:1, C:3          |
+	/// | yes                 | yes      | C:1, C:3          |
+	/// | yes                 | no       | C:1, C:1, C:1, C:1 |
+	@inlinable
+	public func ioWaitStates(port: UInt16, at cycle: Int, highByteContended: Bool) -> Int {
+		let isULAPort = port & 0x0001 == 0
+		var time = cycle
+		switch (highByteContended, isULAPort) {
+			case (false, false):
+				return 0
+			case (false, true):
+				time &+= 1
+				time &+= delay(at: time) &+ 3
+			case (true, true):
+				time &+= delay(at: time) &+ 1
+				time &+= delay(at: time) &+ 3
+			case (true, false):
+				for _ in 0..<4 {
+					time &+= delay(at: time) &+ 1
+				}
+		}
+		return time &- cycle &- 4
+	}
+}

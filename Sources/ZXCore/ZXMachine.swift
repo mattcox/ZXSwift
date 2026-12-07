@@ -1,0 +1,219 @@
+//
+//  ZXMachine.swift
+//  ZXCore
+//
+//  Copyright © 2026 Matt Cox. All rights reserved.
+//
+
+import Z80Core
+
+/// A whole Spectrum: the Z80, its bus, and the ULA's frame.
+///
+/// The machine is a plain value. Its run loop executes instructions until the
+/// next event in the frame, then handles the event:
+///
+/// - **Frame start** (T-state 0): the ULA raises INT, and the CPU takes the
+///   interrupt at the end of the next instruction if interrupts are enabled.
+/// - **Interrupt end** (T-state 32, or 36 on the 128K): the ULA drops INT. An
+///   interrupt not taken by then is missed, as on the real machine.
+/// - **Frame end**: the screen is captured for the host, and the CPU's
+///   T-state count starts again at 0 for the next frame.
+///
+/// Between events the loop does nothing but step the CPU: contention, paging,
+/// ports and sound all happen inside the bus, at the moment of each access.
+public struct ZXMachine: Sendable {
+	public let model: Model
+
+	public var cpu: Z80CPU
+
+	public var bus: ZXBus
+
+	/// Frames completed since power-on.
+	public var frameCount: UInt64 = 0
+
+	/// The screen memory (bitmap then attributes, 6,912 bytes) and the border
+	/// colour as they were at the end of the last frame, for the host to draw.
+	public private(set) var screen: [UInt8]
+	public private(set) var screenBorderColor: UInt8 = 0
+
+	/// Whether ``run(for:)`` stops at the ROM's tape routines, so the host can
+	/// load or save a block instantly instead.
+	public var stopsAtTapeTraps = false
+
+	/// What happens next in the frame, and when.
+	public private(set) var nextEvent = Event.interruptEnd
+	public private(set) var nextEventCycle = 0
+
+	public enum Event: Sendable {
+		case interruptEnd
+		case frameEnd
+	}
+
+	/// What a run did.
+	public struct RunResult: Sendable, Equatable {
+		/// The T-states that passed.
+		public var cycles: Int
+
+		/// Whether the run stopped early, before the instruction at a tape trap
+		/// (see ``ZXTapeTrap``).
+		public var stoppedAtTapeTrap: Bool
+	}
+
+	public static let screenByteCount = 6_912
+
+	/// A machine as at power-on, with `rom` (the model's ROM image) in place.
+	public init(model: Model, rom: [UInt8]) {
+		self.model = model
+		cpu = Z80CPU()
+		bus = ZXBus(model: model, rom: rom)
+		screen = Array(repeating: 0, count: Self.screenByteCount)
+		startFrame()
+	}
+
+	/// What the reset button does: the CPU restarts at `0000`, memory is
+	/// cleared and the paging is reset. (Real RAM keeps its contents through a
+	/// reset; clearing it makes runs repeatable.)
+	public mutating func reset() {
+		cpu.reset()
+		cpu.cycles = 0
+		bus.reset()
+		frameCount = 0
+		startFrame()
+	}
+
+	/// The T-state within the current frame.
+	public var cycles: Int {
+		cpu.cycles
+	}
+
+	// MARK: - Running
+
+	/// Runs whole instructions until at least `count` T-states have passed, or
+	/// until the CPU reaches a tape trap if ``stopsAtTapeTraps`` is set.
+	public mutating func run(for count: Int) -> RunResult {
+		var elapsed = 0
+		while elapsed < count {
+			let start = cpu.cycles
+			let limit = min(start &+ (count &- elapsed), nextEventCycle)
+			let stoppedAtTrap: Bool
+			if stopsAtTapeTraps {
+				stoppedAtTrap = runUntilTapeTrap(before: limit)
+			}
+			else {
+				cpu.run(until: limit, &bus)
+				stoppedAtTrap = false
+			}
+			elapsed &+= cpu.cycles &- start
+			handleDueEvents()
+			if stoppedAtTrap {
+				return RunResult(cycles: elapsed, stoppedAtTapeTrap: true)
+			}
+		}
+		return RunResult(cycles: elapsed, stoppedAtTapeTrap: false)
+	}
+
+	/// Runs exactly one instruction (or accepts one interrupt), ignoring tape
+	/// traps, and returns the T-states it took.
+	@discardableResult
+	public mutating func step() -> Int {
+		let elapsed = cpu.step(&bus)
+		handleDueEvents()
+		return elapsed
+	}
+
+	/// Lets `count` T-states pass without the CPU doing anything, for work the
+	/// host does in its place, such as a tape trap.
+	public mutating func idle(for count: Int) {
+		cpu.cycles &+= count
+		handleDueEvents()
+	}
+
+	/// Whether the CPU is about to run one of the ROM's tape routines.
+	public var isAtTapeTrap: Bool {
+		ZXTapeTrap.isTrap(cpu.pc) && bus.memory.isBASICROMPaged
+	}
+
+	private mutating func runUntilTapeTrap(before limit: Int) -> Bool {
+		while cpu.cycles < limit {
+			if isAtTapeTrap {
+				return true
+			}
+			cpu.step(&bus)
+		}
+		return false
+	}
+
+	// MARK: - Frame events
+
+	private mutating func handleDueEvents() {
+		while cpu.cycles >= nextEventCycle {
+			switch nextEvent {
+				case .interruptEnd:
+					cpu.interruptLine = false
+					nextEvent = .frameEnd
+					nextEventCycle = model.cyclesPerFrame
+				case .frameEnd:
+					endFrame()
+			}
+		}
+	}
+
+	private mutating func endFrame() {
+		let length = model.cyclesPerFrame
+		bus.sound.catchUp(to: length)
+		bus.memory.pages.copy(page: bus.memory.screenPage, offset: 0, count: Self.screenByteCount, into: &screen)
+		screenBorderColor = bus.borderColor
+		frameCount &+= 1
+
+		cpu.cycles -= length
+		bus.sound.frameDidEnd(cycles: length)
+		startFrame()
+	}
+
+	private mutating func startFrame() {
+		cpu.interruptLine = true
+		nextEvent = .interruptEnd
+		nextEventCycle = model.interruptLength
+	}
+
+	/// Puts back the frame events from a snapshot.
+	public mutating func restoreEvents(next event: Event, at cycle: Int) {
+		nextEvent = event
+		nextEventCycle = cycle
+	}
+}
+
+/// The ROM routines the tape traps replace, in the 48K BASIC ROM (ROM 1 on
+/// the 128K).
+public enum ZXTapeTrap {
+	/// SA-BYTES: saves `DE` bytes from `IX` with flag byte `A`.
+	public static let saveBytes: UInt16 = 0x04C2
+
+	/// LD-BYTES: loads `DE` bytes to `IX`, expecting flag byte `A`, or
+	/// verifies them if carry is clear.
+	public static let loadBytes: UInt16 = 0x0556
+
+	/// LD-BYTES past its set-up, where some loaders jump in.
+	public static let loadBytesAfterSetup: UInt16 = 0x0562
+
+	/// The two `CALL LD-BYTES` in the ROM's LOAD command, trapped before the
+	/// call is made.
+	public static let loadBytesCallSites: (UInt16, UInt16) = (0x076E, 0x0802)
+
+	public static func isTrap(_ address: UInt16) -> Bool {
+		switch address {
+			case saveBytes, loadBytes, loadBytesAfterSetup, loadBytesCallSites.0, loadBytesCallSites.1:
+				true
+			default:
+				false
+		}
+	}
+
+	public static func isLoadCallSite(_ address: UInt16) -> Bool {
+		address == loadBytesCallSites.0 || address == loadBytesCallSites.1
+	}
+
+	public static func isLoadEntry(_ address: UInt16) -> Bool {
+		address == loadBytes || address == loadBytesAfterSetup
+	}
+}

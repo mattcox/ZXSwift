@@ -6,27 +6,23 @@
 //
 
 import EmulatorKit
-import Z80
 import ZXCore
 
+/// Turns the screen memory the machine captured at the end of a frame into
+/// an RGBA picture with a plain border.
 enum ZXVideoRenderer {
+	/// - Parameters:
+	///   - screen: The 6,912 bytes of screen memory: the bitmap, then the
+	///     attributes.
+	///   - frameIndex: The frame number, which sets the FLASH phase: it swaps
+	///     every 16 frames.
 	static func render(
-		memory: any Z80CompatibleMemoryBus,
+		screen: [UInt8],
+		borderColor: UInt8,
 		frameIndex: UInt64,
-		timestampCycles: UInt64,
-		borderColor: UInt8
+		timestampCycles: UInt64
 	) -> FrameBuffer<UInt32> {
-		let memoryReader: (UInt16) -> UInt8
-		if let memory128 = memory as? ZXMemoryBus128 {
-			memoryReader = { address in
-				memory128.readDisplayByte(at: address)
-			}
-		}
-		else {
-			memoryReader = { address in
-				memory.read(address)
-			}
-		}
+		precondition(screen.count == ZXMachine.screenByteCount, "The screen is 6,912 bytes")
 
 		// Read the geometry and colours once, not per pixel: they live in
 		// ZXCore, so each access from here goes through a global accessor.
@@ -37,20 +33,20 @@ enum ZXVideoRenderer {
 		let normalPalette = ZXScreen.normalPalette
 		let brightPalette = ZXScreen.brightPalette
 
-		let borderPixel = normalPalette[Int(borderColor & 0x07)]
-		var pixels = Array(repeating: borderPixel, count: width * height)
+		var pixels = Array(repeating: normalPalette[Int(borderColor & 0x07)], count: width * height)
 		let flashActive = ((frameIndex / 16) & 0x01) == 0x01
+		let attributeStart = 32 * ZXScreen.activeHeight
 
 		for y in 0..<ZXScreen.activeHeight {
+			// The bitmap's rows are interleaved: the address bits of y go
+			// third, row-in-character, then character row.
 			let pixelRowOffset = ((y & 0xC0) << 5) | ((y & 0x07) << 8) | ((y & 0x38) << 2)
-			let attributeRowOffset = (y >> 3) * 32
+			let attributeRowOffset = attributeStart + (y >> 3) * 32
+			let rowStart = (borderY + y) * width + borderX
 
 			for xByte in 0..<32 {
-				let pixelAddress = UInt16(0x4000 + pixelRowOffset + xByte)
-				let attributeAddress = UInt16(0x5800 + attributeRowOffset + xByte)
-
-				let pixelData = memoryReader(pixelAddress)
-				let attribute = memoryReader(attributeAddress)
+				let pixelData = screen[pixelRowOffset + xByte]
+				let attribute = screen[attributeRowOffset + xByte]
 
 				let bright = (attribute & 0x40) != 0
 				let flash = (attribute & 0x80) != 0
@@ -65,12 +61,9 @@ enum ZXVideoRenderer {
 				let inkColor = palette[Int(ink)]
 				let paperColor = palette[Int(paper)]
 
-				let xStart = borderX + (xByte * 8)
-				let yTarget = borderY + y
+				let start = rowStart + xByte * 8
 				for bit in 0..<8 {
-					let mask = UInt8(0x80 >> bit)
-					let color = (pixelData & mask) != 0 ? inkColor : paperColor
-					pixels[(yTarget * width) + xStart + bit] = color
+					pixels[start + bit] = (pixelData << bit) & 0x80 != 0 ? inkColor : paperColor
 				}
 			}
 		}

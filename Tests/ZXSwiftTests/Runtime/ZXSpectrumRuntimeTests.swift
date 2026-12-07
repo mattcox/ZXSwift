@@ -7,6 +7,7 @@
 
 import Foundation
 import XCTest
+import Z80Core
 @testable import ZXSwift
 #if canImport(Compression)
 import Compression
@@ -24,84 +25,6 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertEqual(Model(argument: "48k"), .spectrum48K)
 		XCTAssertEqual(Model(argument: "128k"), .spectrum128k)
 		XCTAssertNil(Model(argument: "abc"))
-	}
-
-	func testZXMemoryBus16MapsRamWindow() throws {
-		var bus = try ZXMemoryBus16(rom: Data(repeating: 0, count: 16 * 1024))
-		bus.write(0x4000, 0xAA)
-		bus.write(0x7FFF, 0x55)
-
-		XCTAssertEqual(bus.read(0x4000), 0xAA)
-		XCTAssertEqual(bus.read(0x7FFF), 0x55)
-
-		bus.reset()
-		XCTAssertEqual(bus.read(0x4000), 0x00)
-		XCTAssertEqual(bus.read(0x7FFF), 0x00)
-	}
-
-	func testZXMemoryBus48MapsRamWindow() throws {
-		var bus = try ZXMemoryBus48(rom: Data(repeating: 0, count: 16 * 1024))
-		bus.write(0x4000, 0xAA)
-		bus.write(0xFFFF, 0x55)
-
-		XCTAssertEqual(bus.read(0x4000), 0xAA)
-		XCTAssertEqual(bus.read(0xFFFF), 0x55)
-
-		bus.reset()
-		XCTAssertEqual(bus.read(0x4000), 0x00)
-		XCTAssertEqual(bus.read(0xFFFF), 0x00)
-	}
-
-	func testZXMemoryBus128SupportsPaging() throws {
-		var rom = Data(repeating: 0x11, count: 16 * 1024)
-		rom.append(Data(repeating: 0x22, count: 16 * 1024))
-		var bus = try ZXMemoryBus128(rom: rom)
-
-		XCTAssertEqual(bus.read(0x0000), 0x11)
-		bus.applyPaging(value: 0x10)
-		XCTAssertEqual(bus.read(0x0000), 0x22)
-
-		bus.write(0xC000, 0xAA)
-		XCTAssertEqual(bus.read(0xC000), 0xAA)
-
-		bus.applyPaging(value: 0x03)
-		XCTAssertEqual(bus.read(0xC000), 0x00)
-		bus.write(0xC000, 0x55)
-		XCTAssertEqual(bus.read(0xC000), 0x55)
-
-		bus.applyPaging(value: 0x00)
-		XCTAssertEqual(bus.read(0xC000), 0xAA)
-	}
-
-	func testZXMemoryBus128ShadowScreenReadsFromSelectedBank() throws {
-		let rom = Data(repeating: 0x00, count: 32 * 1024)
-		var bus = try ZXMemoryBus128(rom: rom)
-
-		bus.applyPaging(value: 0x07)
-		bus.write(0xC000, 0x7A)
-		bus.applyPaging(value: 0x08)
-
-		XCTAssertEqual(bus.readDisplayByte(at: 0x4000), 0x7A)
-
-		bus.applyPaging(value: 0x00)
-		XCTAssertEqual(bus.readDisplayByte(at: 0x4000), 0x00)
-	}
-
-	func testSpectrumInitializesCorrectMemoryBusByModel() throws {
-		let provider = StaticROMProvider(roms: [
-			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024),
-			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024),
-			.spectrum128k: Data(repeating: 0x00, count: 32 * 1024)
-		])
-
-		let machine16 = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
-		XCTAssertTrue(machine16.memory is ZXMemoryBus16)
-
-		let machine48 = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
-		XCTAssertTrue(machine48.memory is ZXMemoryBus48)
-
-		let machine128 = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
-		XCTAssertTrue(machine128.memory is ZXMemoryBus128)
 	}
 
 	func testSpectrumStepUsesCycleBudget() throws {
@@ -133,25 +56,44 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			.spectrum48K: makeRepeatedLDANNROM(address: 0x4000)
 		])
 		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		machine.fastTapeTrapPolicy = .disabled // an LD A,(nn) starts at the SA-BYTES trap address
 
-		// LD A,(0x4000) is 13 cycles nominal. Stop so next instruction's memory
-		// read lands exactly at t-state 14,336 (contention window start).
+		// LD A,(0x4000) is 13 cycles nominal. Stop so the next instruction's
+		// memory read lands inside the contention window, which starts at 14,335.
 		_ = try machine.step(cycleBudget: 14_326)
 
 		let result = try machine.step(cycleBudget: 1)
 		XCTAssertGreaterThan(result.cyclesExecuted, 13)
 	}
 
-	func testSpectrum16DoesNotAddContentionCycles() throws {
+	func testSpectrum16AddsContentionCyclesForScreenRAMAccesses() throws {
+		// The 16K's RAM is the same ULA-shared RAM as the 48K's first 16 KiB.
 		let provider = StaticROMProvider(roms: [
 			.spectrum16K: makeRepeatedLDANNROM(address: 0x4000)
 		])
 		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
+		machine.fastTapeTrapPolicy = .disabled // an LD A,(nn) starts at the SA-BYTES trap address
 
 		_ = try machine.step(cycleBudget: 14_326)
 
 		let result = try machine.step(cycleBudget: 1)
-		XCTAssertEqual(result.cyclesExecuted, 13)
+		XCTAssertGreaterThan(result.cyclesExecuted, 13)
+	}
+
+	func testSpectrum48ContentionFollowsTheULAPattern() throws {
+		// LD A,(4000h) is fetch 4, operands 3+3, read 3. Starting at 14,326,
+		// the read starts at 14,336: one T-state into the contended window,
+		// so it waits 5.
+		let provider = StaticROMProvider(roms: [
+			.spectrum48K: makeRepeatedLDANNROM(address: 0x4000)
+		])
+		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
+		machine.fastTapeTrapPolicy = .disabled // an LD A,(nn) starts at the SA-BYTES trap address
+
+		_ = try machine.step(cycleBudget: 14_326)
+		XCTAssertEqual(machine.totalCycles, 14_326)
+
+		XCTAssertEqual(try machine.step(cycleBudget: 1).cyclesExecuted, 13 + 5)
 	}
 
 	func testSpectrum128AddsContentionCyclesForContendedHighBankAccess() throws {
@@ -294,68 +236,6 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertEqual(frame.pixels[firstActivePixel + 1], 0xFF000000)
 	}
 
-	func testZXIOBusKeyboardMatrixRead() {
-		var bus = ZXIOBus()
-		bus.setKey(.a, pressed: true)
-
-		// Read ULA keyboard port with row 1 selected (A9 low).
-		let value = bus.read(0xFDFE)
-		XCTAssertEqual(value & 0x01, 0x00)
-
-		bus.setKey(.a, pressed: false)
-		let released = bus.read(0xFDFE)
-		XCTAssertEqual(released & 0x01, 0x01)
-	}
-
-	func testZXIOBusBorderColorWrite() {
-		var bus = ZXIOBus()
-		bus.write(0x00FE, 0x05)
-		XCTAssertEqual(bus.borderColor, 0x05)
-	}
-
-	func testZXIOBusBeeperStateWrite() {
-		var bus = ZXIOBus()
-		bus.write(0x00FE, 0x10)
-		XCTAssertTrue(bus.beeperHigh)
-		bus.write(0x00FE, 0x00)
-		XCTAssertFalse(bus.beeperHigh)
-	}
-
-	func testZXIOBusAYRegisterReadWriteOn128Ports() {
-		var bus = ZXIOBus(supportsAY: true)
-		bus.write(0xFFFD, 0x08)
-		bus.write(0xBFFD, 0x0F)
-		XCTAssertEqual(bus.read(0xFFFD) & 0x1F, 0x0F)
-	}
-
-	func testZXIOBusAYPortsAreIgnoredWhenUnsupported() {
-		var bus = ZXIOBus(supportsAY: false)
-		bus.write(0xFFFD, 0x08)
-		bus.write(0xBFFD, 0x0F)
-		XCTAssertEqual(bus.read(0xFFFD), 0xFF)
-	}
-
-	func testZXIOBusAYSnapshotRestorePreservesAudioState() throws {
-		var source = ZXIOBus(supportsAY: true)
-		configureAYTestTone(bus: &source)
-		for _ in 0..<128 {
-			_ = source.advanceAY(cycles: 7)
-		}
-
-		let snapshot = source.makeSnapshot()
-		var restored = ZXIOBus(supportsAY: true)
-		try restored.restore(snapshot: snapshot)
-
-		var sourceSamples: [Double] = []
-		var restoredSamples: [Double] = []
-		for _ in 0..<128 {
-			sourceSamples.append(source.advanceAY(cycles: 11))
-			restoredSamples.append(restored.advanceAY(cycles: 11))
-		}
-
-		XCTAssertEqual(sourceSamples, restoredSamples)
-	}
-
 	func testSpectrumFrameUsesBorderColor() throws {
 		let provider = StaticROMProvider(roms: [
 			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
@@ -375,24 +255,16 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		])
 
 		let machine = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
-		var memory = try XCTUnwrap(machine.memory as? ZXMemoryBus128)
-		memory.applyPaging(value: 0x07)
-		memory.write(0xC000, 0x80)
-		memory.write(0xD800, 0x47)
-		memory.applyPaging(value: 0x08)
-		machine.memory = memory
+		machine.ports.write(0x7FFD, 0x07) // bank 7 at C000
+		machine.memory.write(0xC000, 0x80)
+		machine.memory.write(0xD800, 0x47)
+		machine.ports.write(0x7FFD, 0x08) // show bank 7
 
 		_ = try machine.step(cycleBudget: Model.spectrum128k.cyclesPerFrame)
 		let frame = try XCTUnwrap(machine.consumeFrameIfReady())
 		let firstActivePixel = (32 * frame.width) + 32
 
 		XCTAssertEqual(frame.pixels[firstActivePixel], 0xFFFFFFFF)
-	}
-
-	func testZXIOBusKempstonRead() {
-		var bus = ZXIOBus()
-		bus.setKempstonState([.left, .fire])
-		XCTAssertEqual(bus.read(0x001F), ZXKempstonJoystickState.left.rawValue | ZXKempstonJoystickState.fire.rawValue)
 	}
 
 	func testZXKeyParsing() {
@@ -982,7 +854,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			)
 		])
 		try machine.insertTape(data: tzxData)
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0556,
 				stackPointer: 0x8000,
@@ -1015,7 +887,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			)
 		])
 		try machine.insertTape(data: tzxData)
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0556,
 				stackPointer: 0x8000,
@@ -1092,7 +964,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			)
 		])
 		try machine.insertTape(data: tzxData)
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0556,
 				stackPointer: 0x8000,
@@ -1122,7 +994,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			makeTzxPureToneBlock(pulseCycles: 64, pulseCount: 16)
 		])
 		try machine.insertTape(data: tzxData)
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0556,
 				stackPointer: 0x8000,
@@ -1156,7 +1028,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			makeTzxPureToneBlock(pulseCycles: 128, pulseCount: 1)
 		])
 		try machine.insertTape(data: tzxData)
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0556,
 				stackPointer: 0x8000,
@@ -1181,7 +1053,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			makeTzxPureToneBlock(pulseCycles: 128, pulseCount: 1)
 		])
 		try machine.insertTape(data: tzxData)
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0556,
 				stackPointer: 0x8000,
@@ -1207,7 +1079,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			makeTzxPauseBlock(pauseMilliseconds: 5)
 		])
 		try machine.insertTape(data: tzxData)
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0556,
 				stackPointer: 0x8000,
@@ -1281,7 +1153,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		let tapeData = makeTapBlock(flag: 0xFF, payload: payload)
 		try machine.insertTape(data: tapeData)
 
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0556,
 				stackPointer: 0x8000,
@@ -1294,13 +1166,12 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		machine.memory.write(value: UInt16(0x1234), to: 0x8000)
 
 		let result = try machine.step(cycleBudget: 64)
-		let trapContext = machine.processor.makeTrapContext()
 		let tapeDiag = machine.tapeDiagnostics
 
 		XCTAssertEqual(result.cyclesExecuted, 64)
-		XCTAssertEqual(machine.processor.registers.PC.value, 0x1234)
-		XCTAssertTrue(trapContext.carrySet)
-		XCTAssertEqual(trapContext.requestedLength, 0x0000)
+		XCTAssertEqual(machine.cpu.pc, 0x1234)
+		XCTAssertTrue(machine.cpu.f & Z80CPU.Flag.carry != 0)
+		XCTAssertEqual(machine.cpu.de, 0x0000)
 		XCTAssertEqual(machine.remainingTapeBlocks, 0)
 		XCTAssertEqual(tapeDiag.fastLoadTrapHits, 1)
 		XCTAssertEqual(tapeDiag.fastLoadTrapConsumedBlocks, 1)
@@ -1323,7 +1194,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		let tapeData = makeTapBlock(flag: 0xFF, payload: payload)
 		try machine.insertTape(data: tapeData)
 
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0802,
 				stackPointer: 0x9000,
@@ -1337,8 +1208,8 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		let result = try machine.step(cycleBudget: 64)
 
 		XCTAssertEqual(result.cyclesExecuted, 64)
-		XCTAssertEqual(machine.processor.registers.PC.value, 0x0805)
-		XCTAssertEqual(machine.processor.registers.SP.value, 0x9000)
+		XCTAssertEqual(machine.cpu.pc, 0x0805)
+		XCTAssertEqual(machine.cpu.sp, 0x9000)
 		XCTAssertEqual(machine.remainingTapeBlocks, 0)
 		for index in payload.indices {
 			XCTAssertEqual(machine.memory.read(0xA000 + UInt16(index)), payload[index])
@@ -1357,7 +1228,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		])
 		try machine.insertTape(data: tzxData)
 
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0556,
 				stackPointer: 0x9000,
@@ -1371,7 +1242,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 		_ = try machine.step(cycleBudget: 64)
 
-		XCTAssertEqual(machine.processor.registers.PC.value, 0x4242)
+		XCTAssertEqual(machine.cpu.pc, 0x4242)
 		XCTAssertEqual(machine.remainingTapeBlocks, 0)
 		for index in payload.indices {
 			XCTAssertEqual(machine.memory.read(0xA200 + UInt16(index)), payload[index])
@@ -1391,7 +1262,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		])
 		try machine.insertTape(data: tzxData)
 
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0556,
 				stackPointer: 0x9000,
@@ -1404,7 +1275,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		machine.memory.write(value: UInt16(0xA123), to: 0x9000)
 
 		_ = try machine.step(cycleBudget: 64)
-		XCTAssertEqual(machine.processor.registers.PC.value, 0xA123)
+		XCTAssertEqual(machine.cpu.pc, 0xA123)
 		XCTAssertEqual(machine.remainingTapeBlocks, 1)
 
 		var observedEarStates = Set<UInt8>()
@@ -1429,7 +1300,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		let payload = Data([0xC0, 0xDE, 0xF0, 0x0D])
 		try machine.insertTape(data: makeTapBlock(flag: 0xFF, payload: payload))
 
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0802,
 				stackPointer: 0x9000,
@@ -1443,7 +1314,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 		_ = try machine.step(cycleBudget: 64)
 
-		XCTAssertEqual(machine.processor.registers.PC.value, 0x0805)
+		XCTAssertEqual(machine.cpu.pc, 0x0805)
 		XCTAssertEqual(machine.remainingTapeBlocks, 0)
 		XCTAssertEqual(machine.tapeDiagnostics.fastLoadTrapHits, 1)
 	}
@@ -1458,7 +1329,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		let payload = Data([0xAA, 0xBB, 0xCC, 0xDD])
 		try machine.insertTape(data: makeTapBlock(flag: 0xFF, payload: payload))
 
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0556,
 				stackPointer: 0x9000,
@@ -1490,7 +1361,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		])
 		try machine.insertTape(data: tzxData)
 
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0556,
 				stackPointer: 0x9000,
@@ -1505,7 +1376,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		_ = try machine.step(cycleBudget: 64)
 
 		XCTAssertEqual(machine.tapeDiagnostics.fastLoadTrapHits, 0)
-		XCTAssertNotEqual(machine.processor.registers.PC.value, 0xA123)
+		XCTAssertNotEqual(machine.cpu.pc, 0xA123)
 		XCTAssertEqual(machine.remainingTapeBlocks, 2)
 	}
 
@@ -1520,7 +1391,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			makeTzxStandardSpeedBlock(flag: 0xFF, payload: Data([0x01]), pauseMilliseconds: 1_000)
 		])
 		try machine.insertTape(data: tzxData)
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0556,
 				stackPointer: 0x9000,
@@ -1578,7 +1449,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			machine.memory.write(0xA000 + UInt16(offset), byte)
 		}
 
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x04C2,
 				stackPointer: 0x8100,
@@ -1594,7 +1465,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		let tapeDiag = machine.tapeDiagnostics
 
 		XCTAssertEqual(result.cyclesExecuted, 64)
-		XCTAssertEqual(machine.processor.registers.PC.value, 0x2222)
+		XCTAssertEqual(machine.cpu.pc, 0x2222)
 		XCTAssertEqual(machine.remainingTapeBlocks, 1)
 		XCTAssertEqual(tapeDiag.fastLoadTrapHits, 0)
 		XCTAssertEqual(tapeDiag.fastSaveTrapHits, 1)
@@ -1624,14 +1495,14 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		machine.keyDown(.a) // queued, not yet applied
 		let checkpointBefore = MachineCheckpoint(
 			totalCycles: machine.totalCycles,
-			programCounter: machine.processor.registers.PC.value,
-			stackPointer: machine.processor.registers.SP.value,
-			af: machine.processor.registers.AF.value,
-			bc: machine.processor.registers.BC.value,
-			de: machine.processor.registers.DE.value,
-			hl: machine.processor.registers.HL.value,
-			ix: machine.processor.registers.IX.value,
-			iy: machine.processor.registers.IY.value,
+			programCounter: machine.cpu.pc,
+			stackPointer: machine.cpu.sp,
+			af: machine.cpu.af,
+			bc: machine.cpu.bc,
+			de: machine.cpu.de,
+			hl: machine.cpu.hl,
+			ix: machine.cpu.ix,
+			iy: machine.cpu.iy,
 			borderColor: machine.borderColor,
 			memoryHash: hashMemory(of: machine)
 		)
@@ -1647,14 +1518,14 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		try machine.restore(snapshot: snapshot)
 		let checkpointAfter = MachineCheckpoint(
 			totalCycles: machine.totalCycles,
-			programCounter: machine.processor.registers.PC.value,
-			stackPointer: machine.processor.registers.SP.value,
-			af: machine.processor.registers.AF.value,
-			bc: machine.processor.registers.BC.value,
-			de: machine.processor.registers.DE.value,
-			hl: machine.processor.registers.HL.value,
-			ix: machine.processor.registers.IX.value,
-			iy: machine.processor.registers.IY.value,
+			programCounter: machine.cpu.pc,
+			stackPointer: machine.cpu.sp,
+			af: machine.cpu.af,
+			bc: machine.cpu.bc,
+			de: machine.cpu.de,
+			hl: machine.cpu.hl,
+			ix: machine.cpu.ix,
+			iy: machine.cpu.iy,
 			borderColor: machine.borderColor,
 			memoryHash: hashMemory(of: machine)
 		)
@@ -1690,14 +1561,14 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 		let expected = MachineCheckpoint(
 			totalCycles: machine.totalCycles,
-			programCounter: machine.processor.registers.PC.value,
-			stackPointer: machine.processor.registers.SP.value,
-			af: machine.processor.registers.AF.value,
-			bc: machine.processor.registers.BC.value,
-			de: machine.processor.registers.DE.value,
-			hl: machine.processor.registers.HL.value,
-			ix: machine.processor.registers.IX.value,
-			iy: machine.processor.registers.IY.value,
+			programCounter: machine.cpu.pc,
+			stackPointer: machine.cpu.sp,
+			af: machine.cpu.af,
+			bc: machine.cpu.bc,
+			de: machine.cpu.de,
+			hl: machine.cpu.hl,
+			ix: machine.cpu.ix,
+			iy: machine.cpu.iy,
 			borderColor: machine.borderColor,
 			memoryHash: hashMemory(of: machine)
 		)
@@ -1713,14 +1584,14 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 		let restored = MachineCheckpoint(
 			totalCycles: restoredMachine.totalCycles,
-			programCounter: restoredMachine.processor.registers.PC.value,
-			stackPointer: restoredMachine.processor.registers.SP.value,
-			af: restoredMachine.processor.registers.AF.value,
-			bc: restoredMachine.processor.registers.BC.value,
-			de: restoredMachine.processor.registers.DE.value,
-			hl: restoredMachine.processor.registers.HL.value,
-			ix: restoredMachine.processor.registers.IX.value,
-			iy: restoredMachine.processor.registers.IY.value,
+			programCounter: restoredMachine.cpu.pc,
+			stackPointer: restoredMachine.cpu.sp,
+			af: restoredMachine.cpu.af,
+			bc: restoredMachine.cpu.bc,
+			de: restoredMachine.cpu.de,
+			hl: restoredMachine.cpu.hl,
+			ix: restoredMachine.cpu.ix,
+			iy: restoredMachine.cpu.iy,
 			borderColor: restoredMachine.borderColor,
 			memoryHash: hashMemory(of: restoredMachine)
 		)
@@ -1764,8 +1635,10 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			let result = try machine16.stepHostFrame60Hz()
 			total16 += result.cyclesExecuted
 		}
-		XCTAssertEqual(total16, Model.spectrum16K.cpuClockHz)
-		XCTAssertEqual(machine16.totalCycles, UInt64(Model.spectrum16K.cpuClockHz))
+		// Runs end on an instruction boundary, so the last one may overrun the
+		// second by part of an instruction; the overrun is carried as debt.
+		XCTAssertTrue((0..<24).contains(total16 - Model.spectrum16K.cpuClockHz), "\(total16)")
+		XCTAssertEqual(machine16.totalCycles, UInt64(total16))
 
 		let machine128 = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
 		var total128 = 0
@@ -1773,8 +1646,8 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			let result = try machine128.stepHostFrame60Hz()
 			total128 += result.cyclesExecuted
 		}
-		XCTAssertEqual(total128, Model.spectrum128k.cpuClockHz)
-		XCTAssertEqual(machine128.totalCycles, UInt64(Model.spectrum128k.cpuClockHz))
+		XCTAssertTrue((0..<24).contains(total128 - Model.spectrum128k.cpuClockHz), "\(total128)")
+		XCTAssertEqual(machine128.totalCycles, UInt64(total128))
 	}
 
 	func testSpectrumSnapshotRoundTripRestoresHostStepDebtState() throws {
@@ -1803,24 +1676,21 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			.spectrum128k: Data(repeating: 0x00, count: 32 * 1024)
 		])
 		let machine = try ZXSpectrum(model: .spectrum128k, romProvider: provider)
-		var memory = try XCTUnwrap(machine.memory as? ZXMemoryBus128)
 
-		memory.applyPaging(value: 0x03)
-		memory.write(0xC000, 0xAA)
-		memory.applyPaging(value: 0x04)
-		memory.write(0xC000, 0xBB)
-		memory.applyPaging(value: 0x23) // Select bank 3 and lock paging.
-		machine.memory = memory
+		machine.ports.write(0x7FFD, 0x03)
+		machine.memory.write(0xC000, 0xAA)
+		machine.ports.write(0x7FFD, 0x04)
+		machine.memory.write(0xC000, 0xBB)
+		machine.ports.write(0x7FFD, 0x23) // Select bank 3 and lock paging.
 
 		let snapshot = machine.makeSnapshot()
 		machine.reset()
 
 		try machine.restore(snapshot: snapshot)
-		var restored = try XCTUnwrap(machine.memory as? ZXMemoryBus128)
-		XCTAssertEqual(restored.read(0xC000), 0xAA)
+		XCTAssertEqual(machine.memory.read(0xC000), 0xAA)
 
-		restored.applyPaging(value: 0x04) // Should have no effect while locked.
-		XCTAssertEqual(restored.read(0xC000), 0xAA)
+		machine.ports.write(0x7FFD, 0x04) // Should have no effect while locked.
+		XCTAssertEqual(machine.memory.read(0xC000), 0xAA)
 	}
 
 	func testSpectrumRestoreRejectsMismatchedModelSnapshot() throws {
@@ -1919,15 +1789,16 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			hostFrames: [300, 600, 900]
 		)
 
-		// Hashes re-baselined 2026-12-06 after fixing Z80 timing (LD (nn),HL,
-		// LD HL,(nn), RET) and the INC half-carry flag, confirmed by Fuse.
-		// The tape still loads fully (all blocks consumed, 2 fast-load hits).
+		// Hashes re-baselined 2026-12-07 for the new Z80 core and exact ULA
+		// contention (Phase 5): every access is now timed and contended where
+		// it happens. The tape still loads fully (all blocks consumed, 2
+		// fast-load hits).
 		assertTapeMilestones(
 			observations,
 			expected: [
-				300: .init(checkpointHash: "45798D64EAD01FB9", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
-				600: .init(checkpointHash: "6253DF5C3215D0C0", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
-				900: .init(checkpointHash: "7BD7029617BB5F23", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0)
+				300: .init(checkpointHash: "90F0ED38764FCAB5", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
+				600: .init(checkpointHash: "EFFF45D2A434C006", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
+				900: .init(checkpointHash: "27A470E0F6BDD9F1", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0)
 			]
 		)
 	}
@@ -1944,7 +1815,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		let machine = try ZXSpectrum(model: .spectrum48K, romProvider: provider)
 		machine.fastTapeTrapPolicy = .enabled
 		try machine.insertTape(data: makeTapBlock(flag: 0xFF, payload: Data([0x10, 0x20, 0x30, 0x40])))
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0802,
 				stackPointer: 0x9000,
@@ -1963,9 +1834,9 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		assertTapeMilestones(
 			observations,
 			expected: [
-				1: .init(checkpointHash: "7810268CE9DF1C50", remainingBlocks: 0, fastLoadTrapHits: 1, fastSaveTrapHits: 0),
-				4: .init(checkpointHash: "1F8AFF0F454F5359", remainingBlocks: 0, fastLoadTrapHits: 1, fastSaveTrapHits: 0),
-				16: .init(checkpointHash: "BDC47B661D035F7C", remainingBlocks: 0, fastLoadTrapHits: 1, fastSaveTrapHits: 0)
+				1: .init(checkpointHash: "0A9A18A698156474", remainingBlocks: 0, fastLoadTrapHits: 1, fastSaveTrapHits: 0),
+				4: .init(checkpointHash: "F4DE584257C2D205", remainingBlocks: 0, fastLoadTrapHits: 1, fastSaveTrapHits: 0),
+				16: .init(checkpointHash: "8F75D59ADDA02168", remainingBlocks: 0, fastLoadTrapHits: 1, fastSaveTrapHits: 0)
 			]
 		)
 	}
@@ -1980,7 +1851,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			makeTzxStandardSpeedBlock(flag: 0xFF, payload: Data([0x01]), pauseMilliseconds: 1),
 			makeTzxPureToneBlock(pulseCycles: 64, pulseCount: 16)
 		]))
-		machine.processor.installTrapContext(
+		machine.cpu.install(
 			.init(
 				programCounter: 0x0802,
 				stackPointer: 0x9000,
@@ -1999,9 +1870,9 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		assertTapeMilestones(
 			observations,
 			expected: [
-				1: .init(checkpointHash: "156CE5A0B45473A9", remainingBlocks: 2, fastLoadTrapHits: 0, fastSaveTrapHits: 0),
-				4: .init(checkpointHash: "FAA676844C165AB3", remainingBlocks: 2, fastLoadTrapHits: 0, fastSaveTrapHits: 0),
-				16: .init(checkpointHash: "022EA145924DF8FE", remainingBlocks: 2, fastLoadTrapHits: 0, fastSaveTrapHits: 0)
+				1: .init(checkpointHash: "3D8470DDF7C25EC3", remainingBlocks: 2, fastLoadTrapHits: 0, fastSaveTrapHits: 0),
+				4: .init(checkpointHash: "E2F4EA1D6272F7C5", remainingBlocks: 2, fastLoadTrapHits: 0, fastSaveTrapHits: 0),
+				16: .init(checkpointHash: "496351F679B22DF7", remainingBlocks: 2, fastLoadTrapHits: 0, fastSaveTrapHits: 0)
 			]
 		)
 	}
@@ -2034,9 +1905,9 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		assertTapeMilestones(
 			observations,
 			expected: [
-				1: .init(checkpointHash: "9C8971CDE3377A72", remainingBlocks: 0, fastLoadTrapHits: 0, fastSaveTrapHits: 0),
-				2: .init(checkpointHash: "B809100F117EB754", remainingBlocks: 0, fastLoadTrapHits: 0, fastSaveTrapHits: 0),
-				8: .init(checkpointHash: "552AA5E7F3163AEA", remainingBlocks: 0, fastLoadTrapHits: 0, fastSaveTrapHits: 0)
+				1: .init(checkpointHash: "597CE6B3D11AA9B5", remainingBlocks: 0, fastLoadTrapHits: 0, fastSaveTrapHits: 0),
+				2: .init(checkpointHash: "15F66DE563791B1B", remainingBlocks: 0, fastLoadTrapHits: 0, fastSaveTrapHits: 0),
+				8: .init(checkpointHash: "5AC1ACE6B71DD1DD", remainingBlocks: 0, fastLoadTrapHits: 0, fastSaveTrapHits: 0)
 			]
 		)
 	}
@@ -2172,16 +2043,16 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			}
 		}
 
-		let registers = machine.processor.registers
+		let cpu = machine.cpu
 		add(machine.totalCycles)
-		add(registers.PC.value)
-		add(registers.SP.value)
-		add(registers.AF.value)
-		add(registers.BC.value)
-		add(registers.DE.value)
-		add(registers.HL.value)
-		add(registers.IX.value)
-		add(registers.IY.value)
+		add(cpu.pc)
+		add(cpu.sp)
+		add(cpu.af)
+		add(cpu.bc)
+		add(cpu.de)
+		add(cpu.hl)
+		add(cpu.ix)
+		add(cpu.iy)
 		add(machine.borderColor)
 		add(UInt16(clamping: machine.remainingTapeBlocks))
 		add(machine.tapeDiagnostics.fastLoadTrapHits)
@@ -2199,14 +2070,14 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 		return MachineCheckpoint(
 			totalCycles: machine.totalCycles,
-			programCounter: machine.processor.registers.PC.value,
-			stackPointer: machine.processor.registers.SP.value,
-			af: machine.processor.registers.AF.value,
-			bc: machine.processor.registers.BC.value,
-			de: machine.processor.registers.DE.value,
-			hl: machine.processor.registers.HL.value,
-			ix: machine.processor.registers.IX.value,
-			iy: machine.processor.registers.IY.value,
+			programCounter: machine.cpu.pc,
+			stackPointer: machine.cpu.sp,
+			af: machine.cpu.af,
+			bc: machine.cpu.bc,
+			de: machine.cpu.de,
+			hl: machine.cpu.hl,
+			ix: machine.cpu.ix,
+			iy: machine.cpu.iy,
 			borderColor: machine.borderColor,
 			memoryHash: hashMemory(of: machine)
 		)
@@ -2286,17 +2157,6 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		var rom = Data(repeating: 0x00, count: romSize)
 		rom.replaceSubrange(0..<min(program.count, rom.count), with: program.prefix(rom.count))
 		return rom
-	}
-
-	private func configureAYTestTone(bus: inout ZXIOBus) {
-		bus.write(0xFFFD, 0x07)
-		bus.write(0xBFFD, 0x38) // enable only tone A
-		bus.write(0xFFFD, 0x08)
-		bus.write(0xBFFD, 0x0F) // channel A volume
-		bus.write(0xFFFD, 0x00)
-		bus.write(0xBFFD, 0x10) // tone A low period
-		bus.write(0xFFFD, 0x01)
-		bus.write(0xBFFD, 0x00) // tone A high period
 	}
 
 	private func captureAudioWindow(machine: ZXSpectrum, hostFrames: Int) throws -> [Int16] {
@@ -2750,5 +2610,26 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		}
 		encoded.append(payload)
 		return encoded
+	}
+}
+
+/// The registers the ROM's tape routines take, for setting up trap tests.
+private struct TrapContext {
+	let programCounter: UInt16
+	let stackPointer: UInt16
+	let expectedFlag: UInt8
+	let destinationAddress: UInt16
+	let requestedLength: UInt16
+	let carrySet: Bool
+}
+
+private extension Z80CPU {
+	mutating func install(_ context: TrapContext) {
+		pc = context.programCounter
+		sp = context.stackPointer
+		a = context.expectedFlag
+		ix = context.destinationAddress
+		de = context.requestedLength
+		f = context.carrySet ? f | Flag.carry : f & ~Flag.carry
 	}
 }

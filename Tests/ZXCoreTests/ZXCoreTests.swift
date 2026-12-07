@@ -1,0 +1,220 @@
+//
+//  ZXCoreTests.swift
+//  ZXCoreTests
+//
+//  Copyright © 2026 Matt Cox. All rights reserved.
+//
+
+import Testing
+import Z80Core
+import ZXCore
+
+/// A ROM of `program` followed by NOPs.
+private func rom(_ model: Model, _ program: [UInt8] = []) -> [UInt8] {
+	var bytes = [UInt8](repeating: 0, count: model.romSize)
+	bytes.replaceSubrange(0..<program.count, with: program)
+	return bytes
+}
+
+@Suite("Memory map")
+struct ZXMemoryTests {
+	@Test("16K: ROM, 16 KiB of RAM, nothing above")
+	func map16K() {
+		var memory = ZXMemory(model: .spectrum16K, rom: rom(.spectrum16K, [0x12]))
+		memory.write(0x0000, 0xEE)
+		memory.write(0x4000, 0xAA)
+		memory.write(0x8000, 0xBB)
+		#expect(memory.read(0x0000) == 0x12, "ROM ignores writes")
+		#expect(memory.read(0x4000) == 0xAA)
+		#expect(memory.read(0x8000) == 0xFF, "Nothing answers above 7FFF")
+	}
+
+	@Test("48K: RAM from 4000 to FFFF, cleared by reset")
+	func map48K() {
+		var memory = ZXMemory(model: .spectrum48K, rom: rom(.spectrum48K))
+		memory.write(0x4000, 0xAA)
+		memory.write(0xFFFF, 0x55)
+		#expect(memory.read(0x4000) == 0xAA && memory.read(0xFFFF) == 0x55)
+		memory.reset()
+		#expect(memory.read(0x4000) == 0x00 && memory.read(0xFFFF) == 0x00)
+	}
+
+	@Test("128K: 7FFD pages the ROM and the bank at C000, and can lock")
+	func paging128K() {
+		var image = [UInt8](repeating: 0x11, count: 16_384) + [UInt8](repeating: 0x22, count: 16_384)
+		image[0] = 0x11
+		var memory = ZXMemory(model: .spectrum128k, rom: image)
+		#expect(memory.read(0x0000) == 0x11)
+		memory.writePagingRegister(0x10)
+		#expect(memory.read(0x0000) == 0x22 && memory.isBASICROMPaged)
+
+		memory.writePagingRegister(0x03)
+		memory.write(0xC000, 0x33)
+		memory.writePagingRegister(0x05)
+		#expect(memory.read(0xC000) == memory.read(0x4000), "Bank 5 is also at 4000")
+		memory.writePagingRegister(0x23) // bank 3, locked
+		#expect(memory.read(0xC000) == 0x33)
+		memory.writePagingRegister(0x00)
+		#expect(memory.read(0xC000) == 0x33, "Locked until reset")
+		memory.reset()
+		#expect(!memory.isPagingLocked && memory.highBank == 0)
+	}
+
+	@Test("128K: odd banks are contended, and bit 3 shows bank 7")
+	func contendedBanks() {
+		var memory = ZXMemory(model: .spectrum128k, rom: rom(.spectrum128k))
+		#expect(memory.isContended(0x4000) && !memory.isContended(0x8000) && !memory.isContended(0xC000))
+		memory.writePagingRegister(0x01)
+		#expect(memory.isContended(0xC000))
+		#expect(memory.screenPage == 5)
+		memory.writePagingRegister(0x08)
+		#expect(memory.screenPage == 7)
+	}
+}
+
+@Suite("Contention")
+struct ZXContentionTests {
+	@Test("Delays follow 6,5,4,3,2,1,0,0 from the first contended T-state, for 128 T-states a line")
+	func pattern() {
+		let contention = ZXContention(model: .spectrum48K)
+		#expect(contention.delay(at: 14_334) == 0)
+		#expect((14_335..<14_343).map(contention.delay(at:)) == [6, 5, 4, 3, 2, 1, 0, 0])
+		#expect(contention.delay(at: 14_335 + 127) == 0 && contention.delay(at: 14_335 + 128) == 0)
+		#expect(contention.delay(at: 14_335 + 120) == 6, "Still in the line's 128 T-states")
+		#expect(contention.delay(at: 14_335 + 224) == 6, "The next line starts the same way")
+		#expect(contention.delay(at: 14_335 + 192 * 224) == 0, "No contention after the last line")
+
+		let contention128 = ZXContention(model: .spectrum128k)
+		#expect(contention128.delay(at: 14_361) == 6 && contention128.delay(at: 14_361 + 228) == 6)
+	}
+
+	@Test("I/O cycles are delayed in the pattern for their port")
+	func ioPatterns() {
+		let contention = ZXContention(model: .spectrum48K)
+		let start = 14_335
+		// N:4
+		#expect(contention.ioWaitStates(port: 0x00FF, at: start, highByteContended: false) == 0)
+		// N:1, C:3 at 14,336: 5
+		#expect(contention.ioWaitStates(port: 0x00FE, at: start, highByteContended: false) == 5)
+		// C:1 at 14,335 (6), C:3 at 14,342 (0)
+		#expect(contention.ioWaitStates(port: 0x40FE, at: start, highByteContended: true) == 6)
+		// C:1 x4: 6 → 14,342 (0) → 14,343 (6) → 14,350 (0): 12
+		#expect(contention.ioWaitStates(port: 0x40FF, at: start, highByteContended: true) == 12)
+	}
+}
+
+@Suite("Ports")
+struct ZXBusTests {
+	@Test("The ULA port reads the selected keyboard half-rows and the tape")
+	func keyboard() {
+		var bus = ZXBus(model: .spectrum48K, rom: rom(.spectrum48K))
+		let (row, column) = ZXKey.a.matrixAddress
+		bus.keyboard.setKey(row: row, column: Int(column), pressed: true)
+		#expect(bus.input(0xFDFE, at: 0) == 0xFE, "A held, tape high")
+		#expect(bus.input(0xFEFE, at: 0) == 0xFF, "A's row not selected")
+		bus.earHigh = false
+		#expect(bus.input(0xFDFE, at: 0) == 0xBE)
+		#expect(bus.ulaReadCount == 3)
+	}
+
+	@Test("The ULA port sets the border, MIC and speaker")
+	func ulaWrite() {
+		var bus = ZXBus(model: .spectrum48K, rom: rom(.spectrum48K))
+		bus.output(0x00FE, 0x1D, at: 0)
+		#expect(bus.borderColor == 5 && bus.micHigh && bus.sound.beeperHigh)
+	}
+
+	@Test("Kempston on 1F; nothing else answers")
+	func kempston() {
+		var bus = ZXBus(model: .spectrum48K, rom: rom(.spectrum48K))
+		bus.kempston = [.left, .fire]
+		#expect(bus.input(0x001F, at: 0) == 0x12)
+		#expect(bus.input(0x00FF, at: 0) == 0xFF)
+	}
+
+	@Test("The AY answers FFFD and BFFD on the 128K only")
+	func ay() {
+		var bus128 = ZXBus(model: .spectrum128k, rom: rom(.spectrum128k))
+		bus128.output(0xFFFD, 0x08, at: 0)
+		bus128.output(0xBFFD, 0x0F, at: 0)
+		#expect(bus128.input(0xFFFD, at: 0) == 0x0F)
+
+		var bus48 = ZXBus(model: .spectrum48K, rom: rom(.spectrum48K))
+		bus48.output(0xFFFD, 0x08, at: 0)
+		bus48.output(0xBFFD, 0x0F, at: 0)
+		#expect(bus48.input(0xFFFD, at: 0) == 0xFF)
+	}
+
+	@Test("Paging takes effect on the 7FFD write itself")
+	func pagingIsImmediate() {
+		var bus = ZXBus(model: .spectrum128k, rom: rom(.spectrum128k))
+		bus.output(0x7FFD, 0x01, at: 0)
+		#expect(bus.memory.highBank == 1)
+		#expect(bus.memoryWaitStates(0xC000, at: 14_361) == 6)
+	}
+}
+
+@Suite("Machine")
+struct ZXMachineTests {
+	@Test("INT is held for the first 32 T-states of the frame, and only then")
+	func interruptWindow() {
+		// Ten NOPs (40 T-states), then EI; HALT. The IM 1 handler at 38h is
+		// EI; RET.
+		var image = rom(.spectrum48K, [UInt8](repeating: 0x00, count: 10) + [0xFB, 0x76])
+		image[0x38] = 0xFB
+		image[0x39] = 0xC9
+		var machine = ZXMachine(model: .spectrum48K, rom: image)
+		machine.cpu.interruptMode = 1
+		machine.cpu.sp = 0x8000
+
+		// The power-on frame's INT has gone by the time EI runs, so it is missed.
+		_ = machine.run(for: 100)
+		#expect(machine.cpu.isHalted && !machine.cpu.interruptLine)
+
+		// The next frame's is taken, returning past the HALT.
+		_ = machine.run(for: Model.spectrum48K.cyclesPerFrame)
+		#expect(machine.frameCount == 1)
+		#expect(!machine.cpu.isHalted && machine.cpu.sp == 0x8000)
+		#expect(machine.bus.memory.read(0x7FFE) == 0x0C, "The return address pushed was after the HALT")
+	}
+
+	@Test("Each frame captures the screen and the border, then starts counting again")
+	func frameEnd() {
+		var machine = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K))
+		machine.bus.memory.write(0x4000, 0xAB)
+		machine.bus.memory.write(0x5AFF, 0xCD)
+		machine.bus.output(0x00FE, 0x02, at: 0)
+		let result = machine.run(for: Model.spectrum48K.cyclesPerFrame)
+		#expect(result.cycles == Model.spectrum48K.cyclesPerFrame)
+		#expect(machine.frameCount == 1 && machine.cycles == 0)
+		#expect(machine.screen.first == 0xAB && machine.screen.last == 0xCD)
+		#expect(machine.screenBorderColor == 2)
+	}
+
+	@Test("A frame makes 1/50 s of samples, and the speaker shows in them")
+	func samples() {
+		var machine = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K))
+		_ = machine.run(for: Model.spectrum48K.cyclesPerFrame)
+		#expect((880...881).contains(machine.bus.sound.samples.count), "69,888 T-states at 3.5 MHz is 880.6 samples")
+		#expect(Set(machine.bus.sound.samples) == [-5_775])
+
+		machine.bus.sound.samples.removeAll()
+		machine.bus.output(0x00FE, 0x10, at: machine.cycles)
+		_ = machine.run(for: 1_000)
+		#expect(machine.bus.sound.samples.allSatisfy { $0 == 5_775 })
+	}
+
+	@Test("Runs stop before a tape trap when asked, in the BASIC ROM only")
+	func tapeTraps() {
+		// JP 0556h
+		var machine = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K, [0xC3, 0x56, 0x05]))
+		machine.stopsAtTapeTraps = true
+		let result = machine.run(for: 1_000)
+		#expect(result.cycles == 10 && result.stoppedAtTapeTrap)
+		#expect(machine.isAtTapeTrap)
+
+		var machine128 = ZXMachine(model: .spectrum128k, rom: rom(.spectrum128k, [0xC3, 0x56, 0x05]))
+		machine128.stopsAtTapeTraps = true
+		#expect(!machine128.run(for: 1_000).stoppedAtTapeTrap, "ROM 0 is the 128K editor, not BASIC")
+	}
+}

@@ -18,11 +18,12 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 modules=(
 	"EmulatorKit:$root/EmulatorKit/Sources/EmulatorKit"
 	"AY38910:$root/AY38910/Sources/AY38910"
-	"ZXCore:$root/ZXSwift/Sources/ZXCore"
 	"Z80Core:$root/Z80/Sources/Z80Core"
 	# Z80Core is generic, so this specialises it for a flat-RAM bus: the
 	# size reported is the whole CPU's code.
 	"Z80CoreProbe:$root/ZXSwift/Scripts/EmbeddedProbes"
+	# The whole Spectrum, with the CPU specialised for its bus.
+	"ZXCore:$root/ZXSwift/Sources/ZXCore"
 )
 
 if [[ -z "${SWIFTC:-}" ]]; then
@@ -45,6 +46,8 @@ flags=(
 	-Osize
 	-target "$target"
 	-I "$output"
+	# Lets modules use `package` access, as SwiftPM builds do.
+	-package-name zxswift
 )
 
 wanted=("$@")

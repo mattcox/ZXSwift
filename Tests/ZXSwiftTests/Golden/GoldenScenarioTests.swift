@@ -32,8 +32,12 @@ struct GoldenScenarioTests {
 		}
 	}
 
-	/// Re-baselined 2026-12-06 after fixing Z80 timing (LD (nn),HL,
-	/// LD HL,(nn), RET) and the INC half-carry flag, all confirmed by Fuse.
+	/// Re-baselined 2026-12-07 for Phase 5: the machine runs on the new
+	/// Z80Core, with every memory and I/O access contended at the T-state it
+	/// happens (Fuse-exact) and INT held for 32/36 T-states instead of
+	/// latched. The boot screens are unchanged (same video hashes); both BASIC
+	/// programs were checked running (frames dumped with `ZXBench
+	/// --dump-frames`).
 	///
 	/// Kept short so the suite stays quick in debug builds; `ZXBench` runs
 	/// the longer versions.
@@ -41,8 +45,8 @@ struct GoldenScenarioTests {
 		Golden(
 			scenario: .boot48K,
 			expected: ScenarioFingerprint(
-				totalCycles: 17_500_009,
-				state: 0x72B4_E351_0CE1_CE8B,
+				totalCycles: 17_500_011,
+				state: 0x8A6F_E4B1_188F_4313,
 				video: 0x9449_4C1B_3BAA_3BE5,
 				audio: 0xB00F_B877_BDF5_A75D
 			)
@@ -50,8 +54,8 @@ struct GoldenScenarioTests {
 		Golden(
 			scenario: .boot128K,
 			expected: ScenarioFingerprint(
-				totalCycles: 17_734_505,
-				state: 0x02FC_2DD0_642B_8BEE,
+				totalCycles: 17_734_507,
+				state: 0xA98A_3C55_A3D6_1DFD,
 				video: 0xFF1C_63B4_3A38_BA99,
 				audio: 0xB00F_B877_BDF5_A75D
 			)
@@ -59,19 +63,19 @@ struct GoldenScenarioTests {
 		Golden(
 			scenario: .basic48K(runFrames: 120),
 			expected: ScenarioFingerprint(
-				totalCycles: 32_316_670,
-				state: 0x52E2_4901_CD6F_FC7F,
-				video: 0xD1DA_1263_6FEB_47A5,
-				audio: 0xB7F1_0443_C211_0B1D
+				totalCycles: 32_316_671,
+				state: 0xF3B0_E824_22CE_5A21,
+				video: 0x5FBF_B449_8427_67A5,
+				audio: 0xEF63_F0C5_AD6A_3656
 			)
 		),
 		Golden(
 			scenario: .basic128K(runFrames: 120),
 			expected: ScenarioFingerprint(
-				totalCycles: 51_548_280,
-				state: 0xD481_37B9_71B8_A6A3,
+				totalCycles: 51_548_290,
+				state: 0x16A4_D197_9EE2_CEBA,
 				video: 0xAE00_7F5E_126E_C0E5,
-				audio: 0x1F1D_BDCB_977B_FC7C
+				audio: 0xD87A_93A7_8C71_4D40
 			)
 		),
 	]
