@@ -1,13 +1,11 @@
 //
 //  Model.swift
-//  ZXSwift
+//  ZXCore
 //
-//  Created by Matt Cox on 02/10/2024.
-//  Copyright © 2024 Matt Cox. All rights reserved.
+//  Copyright © 2024–2026 Matt Cox. All rights reserved.
 //
 
-import Foundation
-
+/// A Spectrum model, and the hardware facts that differ between them.
 public enum Model {
 	case spectrum16K
 	case spectrum48K
@@ -26,24 +24,9 @@ extension Model: Sendable {
 
 }
 
-extension Model: Codable {
-
-}
-
+// The hardware facts are `@inlinable` because the machine loop reads some of
+// them on every instruction; inlined, each one folds down to a constant.
 public extension Model {
-	init?(argument: String) {
-		switch argument.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-			case "16k", "16", "spectrum16k", "spectrum16":
-				self = .spectrum16K
-			case "48k", "48", "spectrum48k", "spectrum48":
-				self = .spectrum48K
-			case "128k", "128", "spectrum128k", "spectrum128":
-				self = .spectrum128k
-			default:
-				return nil
-		}
-	}
-
 	var displayName: String {
 		switch self {
 			case .spectrum16K:
@@ -55,6 +38,7 @@ public extension Model {
 		}
 	}
 
+	@inlinable
 	var ramSize: Int {
 		switch self {
 			case .spectrum16K:
@@ -66,6 +50,7 @@ public extension Model {
 		}
 	}
 
+	@inlinable
 	var romSize: Int {
 		switch self {
 			case .spectrum16K:
@@ -77,17 +62,7 @@ public extension Model {
 		}
 	}
 
-	var romResourceName: String {
-		switch self {
-			case .spectrum16K:
-				"ZXSpectrum16"
-			case .spectrum48K:
-				"ZXSpectrum48"
-			case .spectrum128k:
-				"ZXSpectrum128"
-		}
-	}
-
+	@inlinable
 	var cyclesPerFrame: Int {
 		switch self {
 			case .spectrum16K, .spectrum48K:
@@ -98,10 +73,12 @@ public extension Model {
 	}
 
 	/// Cycle budget for a host-driven 60Hz update slice.
+	@inlinable
 	var hostFrameCycleBudget60Hz: Int {
 		cpuClockHz / 60
 	}
 
+	@inlinable
 	var cpuClockHz: Int {
 		switch self {
 			case .spectrum16K, .spectrum48K:
@@ -111,7 +88,14 @@ public extension Model {
 		}
 	}
 
+	@inlinable
 	var audioSampleRate: Int {
 		44_100
 	}
 }
+
+#if !hasFeature(Embedded)
+// Codable isn't available in Embedded Swift; desktop builds save it in snapshots.
+extension Model: Codable {
+}
+#endif

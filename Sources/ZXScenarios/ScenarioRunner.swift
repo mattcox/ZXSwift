@@ -6,36 +6,11 @@
 //
 
 import EmulatorKit
+import EmulatorTesting
 import ZXSwift
 
 /// What a scenario left behind, reduced to hashes that can be compared
 /// between runs and between emulator versions.
-public struct ScenarioFingerprint: Sendable, Equatable, CustomStringConvertible {
-	/// Total CPU cycles executed.
-	public let totalCycles: UInt64
-
-	/// Hash of the CPU state, border colour and the visible 64 KiB of memory.
-	public let state: UInt64
-
-	/// Hash of the last video frame.
-	public let video: UInt64
-
-	/// Hash of every audio sample produced.
-	public let audio: UInt64
-
-	public init(totalCycles: UInt64, state: UInt64, video: UInt64, audio: UInt64) {
-		self.totalCycles = totalCycles
-		self.state = state
-		self.video = video
-		self.audio = audio
-	}
-
-	public var description: String {
-		"cycles=\(totalCycles) state=\(hex(state)) video=\(hex(video)) audio=\(hex(audio))"
-	}
-}
-
-/// The result of running a scenario.
 public struct ScenarioResult: Sendable {
 	public let scenario: Scenario
 	public let fingerprint: ScenarioFingerprint
@@ -50,20 +25,14 @@ public enum ScenarioRunner {
 		let machine = try ZXSpectrum(model: scenario.model)
 		let keysByFrame = scenario.keys.keysByFrame()
 
-		var heldKeys: [ZXKey] = []
+		var heldKeys = HeldKeys<ZXKey>()
 		var lastFrame: FrameBuffer<UInt32>?
 		var audioHash = FNV1a64()
 		var totalCycles: UInt64 = 0
 
 		for frame in 0..<scenario.frameCount {
 			let wantedKeys = frame < keysByFrame.count ? keysByFrame[frame] : []
-			for key in heldKeys where !wantedKeys.contains(key) {
-				machine.keyUp(key)
-			}
-			for key in wantedKeys where !heldKeys.contains(key) {
-				machine.keyDown(key)
-			}
-			heldKeys = wantedKeys
+			heldKeys.update(to: wantedKeys, release: machine.keyUp, press: machine.keyDown)
 
 			let result = try machine.stepHostFrame60Hz()
 			totalCycles += UInt64(result.cyclesExecuted)
@@ -79,9 +48,7 @@ public enum ScenarioRunner {
 		}
 
 		var videoHash = FNV1a64()
-		for pixel in lastFrame?.pixels ?? [] {
-			videoHash.add(pixel)
-		}
+		videoHash.add(contentsOf: lastFrame?.pixels ?? [])
 
 		return ScenarioResult(
 			scenario: scenario,
@@ -123,26 +90,3 @@ public enum ScenarioRunner {
 }
 
 /// 64-bit FNV-1a: tiny, stable across platforms and Swift versions.
-struct FNV1a64 {
-	private(set) var value: UInt64 = 0xCBF2_9CE4_8422_2325
-
-	mutating func add(_ byte: UInt8) {
-		value ^= UInt64(byte)
-		value &*= 0x0000_0100_0000_01B3
-	}
-
-	mutating func add(_ flag: Bool) {
-		add(flag ? UInt8(1) : UInt8(0))
-	}
-
-	mutating func add<T: FixedWidthInteger>(_ integer: T) {
-		for shift in stride(from: 0, to: T.bitWidth, by: 8) {
-			add(UInt8(truncatingIfNeeded: integer >> shift))
-		}
-	}
-}
-
-func hex(_ value: UInt64) -> String {
-	let digits = String(value, radix: 16, uppercase: true)
-	return String(repeating: "0", count: 16 - digits.count) + digits
-}

@@ -6,178 +6,10 @@
 //  Copyright © 2024 Matt Cox. All rights reserved.
 //
 
+import AY38910
 import EmulatorKit
 import Foundation
 import Z80
-
-public enum ZXKey: CaseIterable, Hashable, Sendable, Codable {
-	case capsShift
-	case z
-	case x
-	case c
-	case v
-
-	case a
-	case s
-	case d
-	case f
-	case g
-
-	case q
-	case w
-	case e
-	case r
-	case t
-
-	case num1
-	case num2
-	case num3
-	case num4
-	case num5
-
-	case num0
-	case num9
-	case num8
-	case num7
-	case num6
-
-	case p
-	case o
-	case i
-	case u
-	case y
-
-	case enter
-	case l
-	case k
-	case j
-	case h
-
-	case space
-	case symbolShift
-	case m
-	case n
-	case b
-
-	fileprivate var matrixAddress: (row: Int, bit: UInt8) {
-		switch self {
-			case .capsShift: return (0, 0)
-			case .z: return (0, 1)
-			case .x: return (0, 2)
-			case .c: return (0, 3)
-			case .v: return (0, 4)
-
-			case .a: return (1, 0)
-			case .s: return (1, 1)
-			case .d: return (1, 2)
-			case .f: return (1, 3)
-			case .g: return (1, 4)
-
-			case .q: return (2, 0)
-			case .w: return (2, 1)
-			case .e: return (2, 2)
-			case .r: return (2, 3)
-			case .t: return (2, 4)
-
-			case .num1: return (3, 0)
-			case .num2: return (3, 1)
-			case .num3: return (3, 2)
-			case .num4: return (3, 3)
-			case .num5: return (3, 4)
-
-			case .num0: return (4, 0)
-			case .num9: return (4, 1)
-			case .num8: return (4, 2)
-			case .num7: return (4, 3)
-			case .num6: return (4, 4)
-
-			case .p: return (5, 0)
-			case .o: return (5, 1)
-			case .i: return (5, 2)
-			case .u: return (5, 3)
-			case .y: return (5, 4)
-
-			case .enter: return (6, 0)
-			case .l: return (6, 1)
-			case .k: return (6, 2)
-			case .j: return (6, 3)
-			case .h: return (6, 4)
-
-			case .space: return (7, 0)
-			case .symbolShift: return (7, 1)
-			case .m: return (7, 2)
-			case .n: return (7, 3)
-			case .b: return (7, 4)
-		}
-	}
-}
-
-public extension ZXKey {
-	init?(argument: String) {
-		switch argument.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-			case "caps", "capsshift", "caps-shift", "shift":
-				self = .capsShift
-			case "sym", "symbol", "symbolshift", "symbol-shift":
-				self = .symbolShift
-			case "enter", "return":
-				self = .enter
-			case "space", "spacebar":
-				self = .space
-			case "a": self = .a
-			case "b": self = .b
-			case "c": self = .c
-			case "d": self = .d
-			case "e": self = .e
-			case "f": self = .f
-			case "g": self = .g
-			case "h": self = .h
-			case "i": self = .i
-			case "j": self = .j
-			case "k": self = .k
-			case "l": self = .l
-			case "m": self = .m
-			case "n": self = .n
-			case "o": self = .o
-			case "p": self = .p
-			case "q": self = .q
-			case "r": self = .r
-			case "s": self = .s
-			case "t": self = .t
-			case "u": self = .u
-			case "v": self = .v
-			case "w": self = .w
-			case "x": self = .x
-			case "y": self = .y
-			case "z": self = .z
-			case "0": self = .num0
-			case "1": self = .num1
-			case "2": self = .num2
-			case "3": self = .num3
-			case "4": self = .num4
-			case "5": self = .num5
-			case "6": self = .num6
-			case "7": self = .num7
-			case "8": self = .num8
-			case "9": self = .num9
-			default:
-				return nil
-		}
-	}
-}
-
-public struct ZXKempstonJoystickState: OptionSet, Sendable, Codable {
-	public let rawValue: UInt8
-
-	public init(rawValue: UInt8) {
-		self.rawValue = rawValue
-	}
-
-	public static let right = ZXKempstonJoystickState(rawValue: 1 << 0)
-	public static let left = ZXKempstonJoystickState(rawValue: 1 << 1)
-	public static let down = ZXKempstonJoystickState(rawValue: 1 << 2)
-	public static let up = ZXKempstonJoystickState(rawValue: 1 << 3)
-	public static let fire = ZXKempstonJoystickState(rawValue: 1 << 4)
-}
 
 struct ZXIOBus: Z80CompatibleIOBus {
 	typealias Address = UInt16
@@ -188,32 +20,33 @@ struct ZXIOBus: Z80CompatibleIOBus {
 	}
 
 	private let supportsAY: Bool
-	private var keyboardRows: [UInt8]
-	private var keyboardLookupByHighAddress: [UInt8]
+	/// Eight half-rows of five keys, selected by the high byte of the port.
+	private var keyboard: KeyMatrix
 	private(set) var borderColor: UInt8
 	private var earInputHigh: Bool
 	private(set) var beeperHigh: Bool
 	private(set) var micOutputHigh: Bool
 	private var kempstonState: UInt8
 	private var pending128PagingValue: UInt8?
-	private var ay: ZXAY38912?
+	private var ay: AY38910?
 	private var runtimeState: RuntimeState
 	var contentionTraceSink: ZXInstructionContentionTracer?
 
+	/// The 128K's AY runs at half the CPU clock, 1.7734 MHz.
+	private static let ayClockDivider = 2
+
 	init(supportsAY: Bool = false) {
 		self.supportsAY = supportsAY
-		self.keyboardRows = Array(repeating: 0x1F, count: 8)
-		self.keyboardLookupByHighAddress = Array(repeating: 0x1F, count: 256)
+		self.keyboard = KeyMatrix(rowCount: 8, columnCount: 5)
 		self.borderColor = 0x00
 		self.earInputHigh = true
 		self.beeperHigh = false
 		self.micOutputHigh = false
 		self.kempstonState = 0x00
 		self.pending128PagingValue = nil
-		self.ay = supportsAY ? ZXAY38912() : nil
+		self.ay = supportsAY ? AY38910(clockDivider: Self.ayClockDivider) : nil
 		self.runtimeState = RuntimeState()
 		self.contentionTraceSink = nil
-		rebuildKeyboardLookup()
 	}
 
 	func read(_ address: UInt16) -> UInt8 {
@@ -235,8 +68,7 @@ struct ZXIOBus: Z80CompatibleIOBus {
 			return 0xFF
 		}
 
-		let selectedRowsMask = Int((address >> 8) & 0x00FF)
-		let keyboardBits = keyboardLookupByHighAddress[selectedRowsMask]
+		let keyboardBits = keyboard.read(selectingRows: UInt8(address >> 8))
 
 		var result: UInt8 = 0xE0 | keyboardBits
 		if earInputHigh {
@@ -278,19 +110,11 @@ struct ZXIOBus: Z80CompatibleIOBus {
 
 	mutating func setKey(_ key: ZXKey, pressed: Bool) {
 		let (row, bit) = key.matrixAddress
-		let mask = UInt8(1 << bit)
-		if pressed {
-			keyboardRows[row] &= ~mask
-		}
-		else {
-			keyboardRows[row] |= mask
-		}
-		rebuildKeyboardLookup()
+		keyboard.setKey(row: row, column: Int(bit), pressed: pressed)
 	}
 
 	mutating func clearAllKeys() {
-		keyboardRows = Array(repeating: 0x1F, count: 8)
-		rebuildKeyboardLookup()
+		keyboard.releaseAllKeys()
 	}
 
 	mutating func setKempstonState(_ state: ZXKempstonJoystickState) {
@@ -323,7 +147,7 @@ struct ZXIOBus: Z80CompatibleIOBus {
 		guard supportsAY else {
 			return 0
 		}
-		ay?.advance(cpuCycles: cycles)
+		ay?.advance(cycles: cycles)
 		return ay?.mixedSample() ?? 0
 	}
 
@@ -342,18 +166,6 @@ struct ZXIOBus: Z80CompatibleIOBus {
 	private func isAYDataPort(_ address: UInt16) -> Bool {
 		(address & 0xC002) == 0x8000
 	}
-
-	private mutating func rebuildKeyboardLookup() {
-		for high in 0..<256 {
-			var keyboardBits: UInt8 = 0x1F
-			for row in 0..<8 {
-				if (high & (1 << row)) == 0 {
-					keyboardBits &= keyboardRows[row]
-				}
-			}
-			keyboardLookupByHighAddress[high] = keyboardBits
-		}
-	}
 }
 
 extension ZXIOBus {
@@ -367,13 +179,13 @@ extension ZXIOBus {
 		let kempstonState: UInt8
 		let pending128PagingValue: UInt8?
 		let ulaReadCountSincePoll: UInt16
-		let aySnapshot: ZXAY38912.Snapshot?
+		let aySnapshot: AY38910.Snapshot?
 	}
 
 	func makeSnapshot() -> Snapshot {
 		Snapshot(
 			supportsAY: supportsAY,
-			keyboardRows: keyboardRows,
+			keyboardRows: keyboard.rows,
 			borderColor: borderColor,
 			earInputHigh: earInputHigh,
 			beeperHigh: beeperHigh,
@@ -399,7 +211,7 @@ extension ZXIOBus {
 			}
 		}
 
-		keyboardRows = snapshot.keyboardRows
+		keyboard.restore(rows: snapshot.keyboardRows)
 		borderColor = snapshot.borderColor & 0x07
 		earInputHigh = snapshot.earInputHigh
 		beeperHigh = snapshot.beeperHigh
@@ -418,14 +230,12 @@ extension ZXIOBus {
 		else {
 			ay = nil
 		}
-		rebuildKeyboardLookup()
 	}
 }
 
 extension ZXIOBus: Resettable {
 	mutating func reset() {
-		keyboardRows = Array(repeating: 0x1F, count: keyboardRows.count)
-		rebuildKeyboardLookup()
+		keyboard.releaseAllKeys()
 		borderColor = 0x00
 		earInputHigh = true
 		beeperHigh = false

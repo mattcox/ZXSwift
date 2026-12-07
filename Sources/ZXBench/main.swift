@@ -12,6 +12,7 @@
 //
 
 import EmulatorKit
+import EmulatorTesting
 import Foundation
 import ZXScenarios
 import ZXSwift
@@ -20,6 +21,12 @@ struct Options {
 	var repeats = 3
 	var dumpDirectory: URL?
 	var showFingerprints = false
+	var onlyScenario: String?
+
+	/// Whether to run the scenario with this name.
+	func includes(_ name: String) -> Bool {
+		onlyScenario == nil || onlyScenario == name
+	}
 
 	init(arguments: [String]) {
 		var remaining = arguments.dropFirst()
@@ -31,11 +38,14 @@ struct Options {
 					dumpDirectory = remaining.popFirst().map { URL(fileURLWithPath: $0, isDirectory: true) }
 				case "--fingerprints":
 					showFingerprints = true
+				case "--scenario":
+					onlyScenario = remaining.popFirst()
 				default:
 					print("""
-						usage: ZXBench [--repeat N] [--dump-frames DIR] [--fingerprints]
+						usage: ZXBench [--repeat N] [--scenario NAME] [--dump-frames DIR] [--fingerprints]
 						  --repeat N         runs per scenario; the fastest is reported (default 3)
 						  --dump-frames DIR  write each scenario's last frame as a PPM image
+						  --scenario NAME    run only this scenario (cpu-only, boot-48k, ...), e.g. to profile it
 						  --fingerprints     print each scenario's determinism hashes
 						""")
 					exit(argument == "--help" ? 0 : 1)
@@ -46,19 +56,6 @@ struct Options {
 
 /// Runs `body` several times and returns the fastest wall time in seconds,
 /// along with the last value it produced.
-func fastest<T>(of repeats: Int, _ body: () throws -> T) rethrows -> (seconds: Double, value: T) {
-	var best = Double.infinity
-	var value: T?
-	for _ in 0..<repeats {
-		let start = ContinuousClock.now
-		value = try body()
-		let elapsed = start.duration(to: .now)
-		let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-		best = min(best, seconds)
-	}
-	return (best, value!)
-}
-
 func row(_ columns: [String]) -> String {
 	let widths = [12, 10, 10, 10, 11, 10]
 	return zip(columns, widths).map { column, width in
@@ -71,17 +68,6 @@ func format(_ value: Double, _ places: Int = 2) -> String {
 }
 
 /// Writes a frame as a binary PPM, which Preview and most image tools open.
-func writePPM(_ frame: FrameBuffer<UInt32>, to url: URL) throws {
-	var bytes = Array("P6\n\(frame.width) \(frame.height)\n255\n".utf8)
-	bytes.reserveCapacity(bytes.count + frame.pixels.count * 3)
-	for pixel in frame.pixels {
-		bytes.append(UInt8(truncatingIfNeeded: pixel >> 16))
-		bytes.append(UInt8(truncatingIfNeeded: pixel >> 8))
-		bytes.append(UInt8(truncatingIfNeeded: pixel))
-	}
-	try Data(bytes).write(to: url)
-}
-
 let options = Options(arguments: CommandLine.arguments)
 
 #if DEBUG
@@ -92,7 +78,7 @@ print(row(["scenario", "emulated", "wall", "speed", "T-states/s", "frames"]))
 print(row(["--------", "--------", "----", "-----", "----------", "------"]))
 
 // The bare CPU, against the 3.5 MHz of a 48K Spectrum.
-do {
+if options.includes("cpu-only") {
 	let cycles = 175_000_000 // 50 seconds of a 3.5 MHz Z80
 	let (seconds, executed) = try fastest(of: options.repeats) {
 		try CPUWorkload.run(cycles: cycles)
@@ -109,7 +95,7 @@ do {
 }
 
 // Whole machines, driven the way the apps drive them.
-for scenario in Scenario.all {
+for scenario in Scenario.all where options.includes(scenario.name) {
 	let (seconds, result) = try fastest(of: options.repeats) {
 		try ScenarioRunner.run(scenario)
 	}
@@ -129,6 +115,6 @@ for scenario in Scenario.all {
 	}
 	if let directory = options.dumpDirectory, let frame = result.lastFrame {
 		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-		try writePPM(frame, to: directory.appendingPathComponent("\(scenario.name).ppm"))
+		try Data(ppmBytes(of: frame)).write(to: directory.appendingPathComponent("\(scenario.name).ppm"))
 	}
 }

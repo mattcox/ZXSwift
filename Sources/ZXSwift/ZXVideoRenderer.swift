@@ -7,37 +7,9 @@
 
 import EmulatorKit
 import Z80
+import ZXCore
 
 enum ZXVideoRenderer {
-	static let width = 320
-	static let height = 256
-	static let activeWidth = 256
-	static let activeHeight = 192
-	static let borderX = (width - activeWidth) / 2
-	static let borderY = (height - activeHeight) / 2
-
-	private static let normalPalette: [UInt32] = [
-		0xFF000000,
-		0xFF0000C0,
-		0xFFC00000,
-		0xFFC000C0,
-		0xFF00C000,
-		0xFF00C0C0,
-		0xFFC0C000,
-		0xFFC0C0C0
-	]
-
-	private static let brightPalette: [UInt32] = [
-		0xFF000000,
-		0xFF0000FF,
-		0xFFFF0000,
-		0xFFFF00FF,
-		0xFF00FF00,
-		0xFF00FFFF,
-		0xFFFFFF00,
-		0xFFFFFFFF
-	]
-
 	static func render(
 		memory: any Z80CompatibleMemoryBus,
 		frameIndex: UInt64,
@@ -56,11 +28,20 @@ enum ZXVideoRenderer {
 			}
 		}
 
-		let borderPixel = paletteColor(index: borderColor, bright: false)
+		// Read the geometry and colours once, not per pixel: they live in
+		// ZXCore, so each access from here goes through a global accessor.
+		let width = ZXScreen.width
+		let height = ZXScreen.height
+		let borderX = ZXScreen.borderX
+		let borderY = ZXScreen.borderY
+		let normalPalette = ZXScreen.normalPalette
+		let brightPalette = ZXScreen.brightPalette
+
+		let borderPixel = normalPalette[Int(borderColor & 0x07)]
 		var pixels = Array(repeating: borderPixel, count: width * height)
 		let flashActive = ((frameIndex / 16) & 0x01) == 0x01
 
-		for y in 0..<activeHeight {
+		for y in 0..<ZXScreen.activeHeight {
 			let pixelRowOffset = ((y & 0xC0) << 5) | ((y & 0x07) << 8) | ((y & 0x38) << 2)
 			let attributeRowOffset = (y >> 3) * 32
 
@@ -80,8 +61,9 @@ enum ZXVideoRenderer {
 					swap(&ink, &paper)
 				}
 
-				let inkColor = paletteColor(index: ink, bright: bright)
-				let paperColor = paletteColor(index: paper, bright: bright)
+				let palette = bright ? brightPalette : normalPalette
+				let inkColor = palette[Int(ink)]
+				let paperColor = palette[Int(paper)]
 
 				let xStart = borderX + (xByte * 8)
 				let yTarget = borderY + y
@@ -99,13 +81,5 @@ enum ZXVideoRenderer {
 			pixels: pixels,
 			timestampCycles: timestampCycles
 		)
-	}
-
-	private static func paletteColor(index: UInt8, bright: Bool) -> UInt32 {
-		let paletteIndex = Int(index & 0x07)
-		if bright {
-			return brightPalette[paletteIndex]
-		}
-		return normalPalette[paletteIndex]
 	}
 }

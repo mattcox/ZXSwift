@@ -39,6 +39,9 @@ let package = Package(
 	],
 	dependencies: [
 		.package(
+			path: "../AY38910"
+		),
+		.package(
 			path: "../EmulatorKit"
 		),
 		.package(
@@ -47,13 +50,19 @@ let package = Package(
 		),
 		.package(
 			path: "../Z80"
-		),
-		
+		)
 	],
 	targets: [
+		// The Spectrum itself, kept free of Foundation so it builds in
+		// Embedded Swift for the hardware box. Grows as parts become clean.
+		.target(
+			name: "ZXCore"
+		),
 		.target(
 			name: "ZXSwift",
 			dependencies: [
+				"AY38910",
+				"ZXCore",
 				"EmulatorKit",
 				"Z80"
 			],
@@ -82,6 +91,7 @@ let package = Package(
 			name: "ZXScenarios",
 			dependencies: [
 				"EmulatorKit",
+				.product(name: "EmulatorTesting", package: "EmulatorKit"),
 				"ZXSwift",
 				"Z80"
 			]
@@ -89,12 +99,14 @@ let package = Package(
 		.executableTarget(
 			name: "ZXBench",
 			dependencies: [
+				.product(name: "EmulatorTesting", package: "EmulatorKit"),
 				"ZXScenarios"
 			]
 		),
 		.testTarget(
 			name: "ZXSwiftTests",
 			dependencies: [
+				.product(name: "EmulatorTesting", package: "EmulatorKit"),
 				"ZXSwift",
 				"ZXScenarios"
 			]

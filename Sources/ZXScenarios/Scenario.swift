@@ -5,6 +5,7 @@
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
+import EmulatorTesting
 import ZXSwift
 
 /// A scripted, fully deterministic run of a Spectrum.
@@ -15,12 +16,12 @@ import ZXSwift
 public struct Scenario: Sendable {
 	public let name: String
 	public let model: Model
-	public let keys: KeyScript
+	public let keys: ZXKeyScript
 
 	/// Host frames (60 Hz) to keep running after the key script finishes.
 	public let trailingFrames: Int
 
-	public init(name: String, model: Model, keys: KeyScript = KeyScript(), trailingFrames: Int) {
+	public init(name: String, model: Model, keys: ZXKeyScript = ZXKeyScript(), trailingFrames: Int) {
 		self.name = name
 		self.model = model
 		self.keys = keys
@@ -60,7 +61,7 @@ extension Scenario {
 	/// In 48K BASIC keywords come from single key presses in K mode (F is FOR,
 	/// P is PRINT, N is NEXT, R is RUN) and symbols need Symbol Shift.
 	public static func basic48K(runFrames: Int = 600) -> Scenario {
-		var keys = KeyScript()
+		var keys = ZXKeyScript()
 		keys.wait(frames: bootFrames)
 		keys.press(.num1)
 		keys.press(.num0)
@@ -103,7 +104,7 @@ extension Scenario {
 	/// The 128K editor takes keywords spelled out, so this is typed as text
 	/// after picking "128 BASIC" from the start-up menu.
 	public static func basic128K(runFrames: Int = 600) -> Scenario {
-		var keys = KeyScript()
+		var keys = ZXKeyScript()
 		keys.wait(frames: bootFrames)
 		keys.press(.capsShift, .num6)       // cursor down to "128 BASIC"
 		keys.press(.enter)

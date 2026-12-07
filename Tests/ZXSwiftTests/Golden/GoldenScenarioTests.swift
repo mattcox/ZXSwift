@@ -5,6 +5,7 @@
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
+import EmulatorTesting
 import Testing
 import ZXScenarios
 import ZXSwift
