@@ -172,23 +172,50 @@ struct ZXMachineTests {
 		#expect(machine.cpu.isHalted && !machine.cpu.interruptLine)
 
 		// The next frame's is taken, returning past the HALT.
-		_ = machine.run(for: Model.spectrum48K.cyclesPerFrame)
+		#expect(machine.run(for: Model.spectrum48K.cyclesPerFrame).endedFrame)
 		#expect(machine.frameCount == 1)
+		_ = machine.run(for: 100)
 		#expect(!machine.cpu.isHalted && machine.cpu.sp == 0x8000)
 		#expect(machine.bus.memory.read(0x7FFE) == 0x0C, "The return address pushed was after the HALT")
 	}
 
-	@Test("Each frame captures the screen and the border, then starts counting again")
-	func frameEnd() {
+	@Test("Each row is drawn from the screen and border as they are at its scanline")
+	func rows() {
 		var machine = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K))
-		machine.bus.memory.write(0x4000, 0xAB)
-		machine.bus.memory.write(0x5AFF, 0xCD)
+		machine.bus.memory.write(0x4000, 0xAB) // the top-left 8 pixels
+		machine.bus.memory.write(0x5800, 0x47) // bright white on black
 		machine.bus.output(0x00FE, 0x02, at: 0)
+
+		// Row 100 is drawn at the end of scanline 132, T-state 29,792.
+		_ = machine.run(for: 29_800)
+		#expect(machine.video.nextRow == 101)
+		machine.bus.output(0x00FE, 0x05, at: machine.cycles)
+
 		let result = machine.run(for: Model.spectrum48K.cyclesPerFrame)
-		#expect(result.cycles == Model.spectrum48K.cyclesPerFrame)
-		#expect(machine.frameCount == 1 && machine.cycles == 0)
-		#expect(machine.screen.first == 0xAB && machine.screen.last == 0xCD)
-		#expect(machine.screenBorderColor == 2)
+		#expect(result.endedFrame && machine.frameCount == 1 && machine.cycles == 0)
+		#expect(29_800 + result.cycles == Model.spectrum48K.cyclesPerFrame)
+
+		let frame = machine.video.frame
+		let width = ZXScreen.width
+		#expect(frame.pixels[0] == 2 && frame.pixels[100 * width] == 2)
+		#expect(frame.pixels[101 * width] == 5 && frame.pixels.last == 5)
+		let topLeft = Array(frame.pixels[(32 * width + 32)..<(32 * width + 40)])
+		#expect(topLeft == [15, 8, 15, 8, 15, 8, 15, 15])
+	}
+
+	@Test("FLASH swaps ink and paper")
+	func flash() {
+		var screen = [UInt8](repeating: 0, count: ZXScreen.screenByteCount)
+		screen[0] = 0xF0
+		screen[ZXScreen.bitmapByteCount] = 0x8A // flashing, red paper, blue ink
+		var video = ZXVideo(model: .spectrum48K)
+		video.nextRow = ZXScreen.borderY
+		screen.withUnsafeBufferPointer { video.drawNextRow(screen: $0, border: 0, flashInverted: false) }
+		video.nextRow = ZXScreen.borderY
+		let start = ZXScreen.borderY * ZXScreen.width + ZXScreen.borderX
+		#expect(video.frame.pixels[start] == 2 && video.frame.pixels[start + 7] == 1)
+		screen.withUnsafeBufferPointer { video.drawNextRow(screen: $0, border: 0, flashInverted: true) }
+		#expect(video.frame.pixels[start] == 1 && video.frame.pixels[start + 7] == 2)
 	}
 
 	@Test("A frame makes 1/50 s of samples, and the speaker shows in them")

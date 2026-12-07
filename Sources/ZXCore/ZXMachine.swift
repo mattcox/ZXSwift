@@ -16,8 +16,11 @@ import Z80Core
 ///   interrupt at the end of the next instruction if interrupts are enabled.
 /// - **Interrupt end** (T-state 32, or 36 on the 128K): the ULA drops INT. An
 ///   interrupt not taken by then is missed, as on the real machine.
-/// - **Frame end**: the screen is captured for the host, and the CPU's
-///   T-state count starts again at 0 for the next frame.
+/// - **Scanline**: at the end of each scanline the picture shows, the ULA
+///   draws that row of ``video``'s frame.
+/// - **Frame end**: the frame is finished, the sound catches up, and the
+///   CPU's T-state count starts again at 0 for the next frame. Runs stop here,
+///   so the host can take the frame before the next one draws over it.
 ///
 /// Between events the loop does nothing but step the CPU: contention, paging,
 /// ports and sound all happen inside the bus, at the moment of each access.
@@ -31,10 +34,8 @@ public struct ZXMachine: Sendable {
 	/// Frames completed since power-on.
 	public var frameCount: UInt64 = 0
 
-	/// The screen memory (bitmap then attributes, 6,912 bytes) and the border
-	/// colour as they were at the end of the last frame, for the host to draw.
-	public private(set) var screen: [UInt8]
-	public private(set) var screenBorderColor: UInt8 = 0
+	/// The picture, drawn a row at a time as the frame goes by.
+	public var video: ZXVideo
 
 	/// Whether ``run(for:)`` stops at the ROM's tape routines, so the host can
 	/// load or save a block instantly instead.
@@ -44,8 +45,9 @@ public struct ZXMachine: Sendable {
 	public private(set) var nextEvent = Event.interruptEnd
 	public private(set) var nextEventCycle = 0
 
-	public enum Event: Sendable {
+	public enum Event: UInt8, Sendable {
 		case interruptEnd
+		case scanline
 		case frameEnd
 	}
 
@@ -57,16 +59,18 @@ public struct ZXMachine: Sendable {
 		/// Whether the run stopped early, before the instruction at a tape trap
 		/// (see ``ZXTapeTrap``).
 		public var stoppedAtTapeTrap: Bool
-	}
 
-	public static let screenByteCount = 6_912
+		/// Whether the run stopped early because the frame ended: ``video``'s
+		/// frame is finished.
+		public var endedFrame: Bool
+	}
 
 	/// A machine as at power-on, with `rom` (the model's ROM image) in place.
 	public init(model: Model, rom: [UInt8]) {
 		self.model = model
 		cpu = Z80CPU()
 		bus = ZXBus(model: model, rom: rom)
-		screen = Array(repeating: 0, count: Self.screenByteCount)
+		video = ZXVideo(model: model)
 		startFrame()
 	}
 
@@ -88,8 +92,9 @@ public struct ZXMachine: Sendable {
 
 	// MARK: - Running
 
-	/// Runs whole instructions until at least `count` T-states have passed, or
-	/// until the CPU reaches a tape trap if ``stopsAtTapeTraps`` is set.
+	/// Runs whole instructions until at least `count` T-states have passed.
+	/// Stops early at the end of the frame, and before a tape trap if
+	/// ``stopsAtTapeTraps`` is set.
 	public mutating func run(for count: Int) -> RunResult {
 		var elapsed = 0
 		while elapsed < count {
@@ -104,12 +109,12 @@ public struct ZXMachine: Sendable {
 				stoppedAtTrap = false
 			}
 			elapsed &+= cpu.cycles &- start
-			handleDueEvents()
-			if stoppedAtTrap {
-				return RunResult(cycles: elapsed, stoppedAtTapeTrap: true)
+			let endedFrame = handleDueEvents()
+			if stoppedAtTrap || endedFrame {
+				return RunResult(cycles: elapsed, stoppedAtTapeTrap: stoppedAtTrap, endedFrame: endedFrame)
 			}
 		}
-		return RunResult(cycles: elapsed, stoppedAtTapeTrap: false)
+		return RunResult(cycles: elapsed, stoppedAtTapeTrap: false, endedFrame: false)
 	}
 
 	/// Runs exactly one instruction (or accepts one interrupt), ignoring tape
@@ -145,24 +150,50 @@ public struct ZXMachine: Sendable {
 
 	// MARK: - Frame events
 
-	private mutating func handleDueEvents() {
+	/// Handles every event that is due, and returns whether the frame ended.
+	@discardableResult
+	private mutating func handleDueEvents() -> Bool {
+		var endedFrame = false
 		while cpu.cycles >= nextEventCycle {
 			switch nextEvent {
 				case .interruptEnd:
 					cpu.interruptLine = false
-					nextEvent = .frameEnd
-					nextEventCycle = model.cyclesPerFrame
+					video.nextRow = 0
+					scheduleNextRow()
+				case .scanline:
+					drawRow()
+					scheduleNextRow()
 				case .frameEnd:
 					endFrame()
+					endedFrame = true
 			}
+		}
+		return endedFrame
+	}
+
+	private mutating func drawRow() {
+		// FLASH swaps ink and paper every 16 frames.
+		let flashInverted = (frameCount >> 4) & 1 != 0
+		let border = bus.borderColor
+		bus.memory.pages.withBytes(ofPage: bus.memory.screenPage) { screen in
+			video.drawNextRow(screen: screen, border: border, flashInverted: flashInverted)
+		}
+	}
+
+	private mutating func scheduleNextRow() {
+		if video.nextRow < ZXScreen.height {
+			nextEvent = .scanline
+			nextEventCycle = video.cycle(ofRow: video.nextRow)
+		}
+		else {
+			nextEvent = .frameEnd
+			nextEventCycle = model.cyclesPerFrame
 		}
 	}
 
 	private mutating func endFrame() {
 		let length = model.cyclesPerFrame
 		bus.sound.catchUp(to: length)
-		bus.memory.pages.copy(page: bus.memory.screenPage, offset: 0, count: Self.screenByteCount, into: &screen)
-		screenBorderColor = bus.borderColor
 		frameCount &+= 1
 
 		cpu.cycles -= length

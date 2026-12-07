@@ -89,11 +89,20 @@ public struct ZXSound: Sendable {
 		ayCycle -= cycles
 	}
 
-	/// The speaker and the AY mixed. The speaker is a square wave at ±0.75.
+	/// How loud the speaker is in the mix, each way.
+	private static let beeperLevel = 5_775
+
+	/// How loud a full-scale AY sample is, each way. Three channels at their
+	/// loudest reach about three quarters of it.
+	private static let ayLevel = 6_300
+
+	/// The speaker and the AY mixed. The two together stay well inside 16 bits,
+	/// so nothing needs clamping.
 	private func mixedSample() -> Int16 {
-		let beeper = beeperHigh ? 0.75 : -0.75
-		let chip = ay?.mixedSample() ?? 0
-		let mixed = max(-1.0, min(1.0, beeper * 0.55 + chip * 0.45))
-		return Int16((mixed * 14_000).rounded())
+		var sample = beeperHigh ? Self.beeperLevel : -Self.beeperLevel
+		if let chip = ay?.mixedSample() {
+			sample += chip * Self.ayLevel / AY38910.maximumSample
+		}
+		return Int16(truncatingIfNeeded: sample)
 	}
 }

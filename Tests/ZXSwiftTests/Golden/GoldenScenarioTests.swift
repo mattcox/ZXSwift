@@ -39,6 +39,11 @@ struct GoldenScenarioTests {
 	/// programs were checked running (frames dumped with `ZXBench
 	/// --dump-frames`).
 	///
+	/// basic-128k's audio re-baselined 2026-12-07 for Phase 6: the AY and
+	/// the mix use whole numbers. Every sample is within 1 of the old one.
+	/// Drawing the picture a row at a time left all four video hashes as
+	/// they were.
+	///
 	/// Kept short so the suite stays quick in debug builds; `ZXBench` runs
 	/// the longer versions.
 	static let goldens: [Golden] = [
@@ -75,7 +80,7 @@ struct GoldenScenarioTests {
 				totalCycles: 51_548_290,
 				state: 0x16A4_D197_9EE2_CEBA,
 				video: 0xAE00_7F5E_126E_C0E5,
-				audio: 0xD87A_93A7_8C71_4D40
+				audio: 0xF1D6_D4B2_BBC1_0155
 			)
 		),
 	]

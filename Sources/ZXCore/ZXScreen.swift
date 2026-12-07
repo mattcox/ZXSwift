@@ -19,8 +19,16 @@ public enum ZXScreen {
 	public static let borderX = (width - activeWidth) / 2
 	public static let borderY = (height - activeHeight) / 2
 
-	/// The eight colours at normal brightness, as `0xAARRGGBB`.
-	public static let normalPalette: [UInt32] = [
+	/// The bitmap's size in screen memory. The attributes follow it.
+	public static let bitmapByteCount = 6_144
+
+	/// The bitmap and the attributes, from the start of the screen bank.
+	public static let screenByteCount = 6_912
+
+	/// The 16 colours as `0xAARRGGBB`, indexed as ``ZXVideo`` draws them: the
+	/// eight at normal brightness, then the eight with BRIGHT set. Bright black
+	/// is still black.
+	public static let palette: [UInt32] = [
 		0xFF000000, // black
 		0xFF0000C0, // blue
 		0xFFC00000, // red
@@ -28,11 +36,7 @@ public enum ZXScreen {
 		0xFF00C000, // green
 		0xFF00C0C0, // cyan
 		0xFFC0C000, // yellow
-		0xFFC0C0C0  // white
-	]
-
-	/// The eight colours with BRIGHT set. Bright black is still black.
-	public static let brightPalette: [UInt32] = [
+		0xFFC0C0C0, // white
 		0xFF000000,
 		0xFF0000FF,
 		0xFFFF0000,
@@ -42,10 +46,4 @@ public enum ZXScreen {
 		0xFFFFFF00,
 		0xFFFFFFFF
 	]
-
-	/// A colour from its 3-bit index (the low 3 bits of `index` are used).
-	public static func color(index: UInt8, bright: Bool) -> UInt32 {
-		let paletteIndex = Int(index & 0x07)
-		return bright ? brightPalette[paletteIndex] : normalPalette[paletteIndex]
-	}
 }

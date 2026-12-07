@@ -382,20 +382,20 @@ extension ZXSpectrum: ClockedMachine {
 		let framesBefore = machine.frameCount
 		var cyclesExecuted = 0
 		while cyclesExecuted < cycleBudget {
-			cyclesExecuted += runSlice(upTo: cycleBudget - cyclesExecuted)
-		}
-		totalCycles &+= UInt64(cyclesExecuted)
+			let frameBefore = machine.frameCount
+			let cycles = runSlice(upTo: cycleBudget - cyclesExecuted)
+			cyclesExecuted += cycles
+			totalCycles &+= UInt64(cycles)
 
-		let frameReady = machine.frameCount != framesBefore
-		if frameReady {
-			// Keep the most recent frame for consumers.
-			pendingFrame = ZXVideoRenderer.render(
-				screen: machine.screen,
-				borderColor: machine.screenBorderColor,
-				frameIndex: machine.frameCount,
-				timestampCycles: totalCycles &- UInt64(machine.cycles)
-			)
+			// A finished frame is taken now, before the next one draws over
+			// it. Only the most recent is kept for consumers.
+			if machine.frameCount != frameBefore {
+				var frame = machine.video.frame.converted(using: ZXScreen.palette)
+				frame.timestampCycles = totalCycles &- UInt64(machine.cycles)
+				pendingFrame = frame
+			}
 		}
+		let frameReady = machine.frameCount != framesBefore
 
 		machine.bus.sound.catchUp(to: machine.cycles)
 		var audioSamplesProduced = 0
@@ -845,8 +845,10 @@ public extension ZXSpectrum {
 		let nextSampleCycle: Int
 		let ayCycle: Int
 		let frameCount: UInt64
-		let nextEventIsFrameEnd: Bool
+		let nextEvent: UInt8
 		let nextEventCycle: Int
+		let videoFrame: Data
+		let videoNextRow: Int
 	}
 }
 
@@ -869,8 +871,10 @@ extension ZXSpectrum: SnapshotCodableMachine {
 			nextSampleCycle: bus.sound.nextSampleCycle,
 			ayCycle: bus.sound.ayCycle,
 			frameCount: machine.frameCount,
-			nextEventIsFrameEnd: machine.nextEvent == .frameEnd,
-			nextEventCycle: machine.nextEventCycle
+			nextEvent: machine.nextEvent.rawValue,
+			nextEventCycle: machine.nextEventCycle,
+			videoFrame: Data(machine.video.frame.pixels),
+			videoNextRow: machine.video.nextRow
 		)
 		return Snapshot(
 			model: model,
@@ -906,6 +910,13 @@ extension ZXSpectrum: SnapshotCodableMachine {
 		guard hardware.keyboardRows.count == 8, hardware.keyboardRows.allSatisfy({ $0 & 0xE0 == 0 }) else {
 			throw ZXError.invalidSnapshot(reason: "Snapshot keyboard rows are malformed.")
 		}
+		guard let nextEvent = ZXMachine.Event(rawValue: hardware.nextEvent),
+			hardware.videoFrame.count == machine.video.frame.pixels.count,
+			hardware.videoFrame.allSatisfy({ $0 < ZXScreen.palette.count }),
+			(0...ZXScreen.height).contains(hardware.videoNextRow)
+		else {
+			throw ZXError.invalidSnapshot(reason: "Snapshot frame timing or picture is malformed.")
+		}
 
 		var restored = machine
 		snapshot.cpu.apply(to: &restored.cpu)
@@ -931,7 +942,9 @@ extension ZXSpectrum: SnapshotCodableMachine {
 		restored.bus.sound.ayCycle = hardware.ayCycle
 		restored.bus.sound.samples.removeAll(keepingCapacity: true)
 		restored.frameCount = hardware.frameCount
-		restored.restoreEvents(next: hardware.nextEventIsFrameEnd ? .frameEnd : .interruptEnd, at: hardware.nextEventCycle)
+		restored.restoreEvents(next: nextEvent, at: hardware.nextEventCycle)
+		restored.video.frame.pixels = Array(hardware.videoFrame)
+		restored.video.nextRow = hardware.videoNextRow
 		machine = restored
 
 		idleTapeSignalRevision = nil
