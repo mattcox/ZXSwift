@@ -74,7 +74,7 @@ let package = Package(
 			name: "ZXDisassemble",
 			dependencies: [
 				.product(name: "ArgumentParser", package: "swift-argument-parser"),
-				"ZXSwift"
+				.product(name: "Z80Disassembly", package: "Z80")
 			]
 		),
 		.executableTarget(

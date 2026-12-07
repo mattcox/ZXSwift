@@ -8,8 +8,7 @@
 
 import ArgumentParser
 import Foundation
-import Z80
-import ZXSwift
+import Z80Disassembly
 
 @main
 struct Command: AsyncParsableCommand {
