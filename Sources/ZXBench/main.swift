@@ -45,7 +45,7 @@ struct Options {
 						usage: ZXBench [--repeat N] [--scenario NAME] [--dump-frames DIR] [--fingerprints]
 						  --repeat N         runs per scenario; the fastest is reported (default 3)
 						  --dump-frames DIR  write each scenario's last frame as a PPM image
-						  --scenario NAME    run only this scenario (cpu-only, cpu-core, boot-48k, ...), e.g. to profile it
+						  --scenario NAME    run only this scenario (cpu-only, boot-48k, ...), e.g. to profile it
 						  --fingerprints     print each scenario's determinism hashes
 						""")
 					exit(argument == "--help" ? 0 : 1)
@@ -80,35 +80,12 @@ print(row(["--------", "--------", "----", "-----", "----------", "------"]))
 // The bare CPU, against the 3.5 MHz of a 48K Spectrum.
 if options.includes("cpu-only") {
 	let cycles = 175_000_000 // 50 seconds of a 3.5 MHz Z80
-	let (seconds, executed) = try fastest(of: options.repeats) {
-		try CPUWorkload.run(cycles: cycles)
+	let (seconds, executed) = fastest(of: options.repeats) {
+		CPUWorkload.run(cycles: cycles)
 	}
 	let emulated = Double(executed) / 3_500_000
 	print(row([
 		"cpu-only",
-		format(emulated, 1) + " s",
-		format(seconds) + " s",
-		format(emulated / seconds, 1) + "x",
-		format(Double(executed) / seconds / 1e6, 1) + "M",
-		"-",
-	]))
-}
-
-// The same program on the new Z80Core (Phase 4), whose bus is a plain struct.
-if options.includes("cpu-core") {
-	// Both cores must end the same run on the same T-state, or the timing
-	// differs and the speeds aren't comparable.
-	let oldCore = try CPUWorkload.run(cycles: 1_000_000)
-	let newCore = CoreCPUWorkload.run(cycles: 1_000_000)
-	precondition(oldCore == newCore, "cpu-core ran \(newCore) T-states where the old core ran \(oldCore)")
-
-	let cycles = 175_000_000
-	let (seconds, executed) = fastest(of: options.repeats) {
-		CoreCPUWorkload.run(cycles: cycles)
-	}
-	let emulated = Double(executed) / 3_500_000
-	print(row([
-		"cpu-core",
 		format(emulated, 1) + " s",
 		format(seconds) + " s",
 		format(emulated / seconds, 1) + "x",

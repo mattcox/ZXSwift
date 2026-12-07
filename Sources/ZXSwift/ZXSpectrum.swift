@@ -59,7 +59,7 @@ public enum ZXFastTapeTrapPolicy: String, Sendable, Equatable, Codable {
 /// pacing, RGBA video, audio buffers, input queueing and snapshots.
 ///
 /// The machine itself (CPU, memory, ULA, sound) lives in ZXCore, which builds
-/// for the hardware box too. This class adds what only a desktop needs.
+/// in Embedded Swift too. This class adds what only a desktop needs.
 public final class ZXSpectrum {
 	public let model: Model
 

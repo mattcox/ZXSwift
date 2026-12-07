@@ -1799,6 +1799,8 @@ struct ZXRun: AsyncParsableCommand {
 			case submit
 		}
 
+		/// The frame by which the 128K's start-up menu is on screen.
+		private static let menuReadyFrame = 150
 		private static let keyTapHoldFrames = 12
 		private static let keyTapReleaseFrames = 24
 		private static let chordTapHoldFrames = 24
@@ -1820,6 +1822,11 @@ struct ZXRun: AsyncParsableCommand {
 			if startFrame == nil {
 				let readiness = machine.startupKeyboardInputReadiness
 				guard readiness.isReady else {
+					return
+				}
+				// The 128K looks ready well before its start-up menu is up,
+				// and a key pressed before then is lost.
+				if machine.model == .spectrum128k && frame < Self.menuReadyFrame {
 					return
 				}
 				startFrame = frame
@@ -1846,7 +1853,12 @@ struct ZXRun: AsyncParsableCommand {
 				self.releaseFrame = nil
 				if currentStage == .submit, case .key(.enter)? = releasedTap {
 					completionFrame = frame
-					print("Auto-load: entered LOAD \"\" and ENTER.")
+					if machine.model == .spectrum128k {
+						print("Auto-load: picked Tape Loader from the start-up menu.")
+					}
+					else {
+						print("Auto-load: entered LOAD \"\" and ENTER.")
+					}
 					return
 				}
 				nextActionFrame = frame + releaseDelayFrames
@@ -1858,6 +1870,12 @@ struct ZXRun: AsyncParsableCommand {
 			}
 
 			let linePrefix = currentEditLinePrefix(machine)
+
+			// The 128K boots to its start-up menu with Tape Loader picked, so
+			// ENTER alone loads the tape.
+			if machine.model == .spectrum128k {
+				currentStage = .submit
+			}
 
 			switch currentStage {
 				case .loadToken:

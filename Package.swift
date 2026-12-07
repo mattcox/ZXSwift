@@ -54,7 +54,7 @@ let package = Package(
 	],
 	targets: [
 		// The Spectrum itself, kept free of Foundation so it builds in
-		// Embedded Swift for the hardware box. Grows as parts become clean.
+		// Embedded Swift, for microcontrollers. Grows as parts become clean.
 		.target(
 			name: "ZXCore",
 			dependencies: [
@@ -97,7 +97,6 @@ let package = Package(
 				"EmulatorKit",
 				.product(name: "EmulatorTesting", package: "EmulatorKit"),
 				"ZXSwift",
-				"Z80",
 				.product(name: "Z80Core", package: "Z80")
 			]
 		),

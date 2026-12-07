@@ -5,8 +5,7 @@
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
-import EmulatorKit
-import Z80
+import Z80Core
 
 /// A Z80 on its own with 64 KiB of flat RAM, running a fixed mix of
 /// instructions in an endless loop.
@@ -53,61 +52,38 @@ public enum CPUWorkload {
 	///
 	/// - Returns: The exact number of T-states executed.
 	@discardableResult
-	public static func run(cycles: Int) throws -> Int {
-		let machine = FlatMachine(program: program)
-		var executed = 0
-		while executed < cycles {
-			executed += try machine.processor.step(using: machine)
-		}
-		return executed
+	public static func run(cycles: Int) -> Int {
+		var bus = FlatBus(program: program)
+		var cpu = Z80CPU()
+		cpu.run(until: cycles, &bus)
+		return cpu.cycles
 	}
 }
 
-private struct FlatMemory: Z80CompatibleMemoryBus {
-	private var bytes: [UInt8]
+/// 64 KiB of RAM and nothing else: no contention, no ports.
+///
+/// It lives in this module, not in Z80Core, so the workload also checks that
+/// the core specialises for a machine's bus across modules.
+private struct FlatBus: Z80Bus {
+	var bytes: [UInt8]
 
 	init(program: [UInt8]) {
 		bytes = Array(repeating: 0, count: 65_536)
 		bytes.replaceSubrange(0..<program.count, with: program)
 	}
 
-	func read(_ address: UInt16) -> UInt8 {
+	func read(_ address: UInt16, at cycle: Int) -> UInt8 {
 		bytes[Int(address)]
 	}
 
-	mutating func write(_ address: UInt16, _ value: UInt8) {
+	mutating func write(_ address: UInt16, _ value: UInt8, at cycle: Int) {
 		bytes[Int(address)] = value
 	}
 
-	mutating func reset() {
-		bytes = Array(repeating: 0, count: 65_536)
-	}
-}
-
-private struct NoPorts: Z80CompatibleIOBus {
-	func read(_ address: UInt16) -> UInt8 {
+	func input(_ port: UInt16, at cycle: Int) -> UInt8 {
 		0xFF
 	}
 
-	mutating func write(_ address: UInt16, _ value: UInt8) {
-	}
-
-	mutating func reset() {
-	}
-}
-
-private final class FlatMachine: Z80CompatibleVirtualMachine {
-	let processor = Z80()
-	var memory: any Z80CompatibleMemoryBus
-	var ports: any Z80CompatibleIOBus = NoPorts()
-
-	init(program: [UInt8]) {
-		memory = FlatMemory(program: program)
-	}
-
-	func reset() {
-		processor.reset()
-		memory.reset()
-		ports.reset()
+	func output(_ port: UInt16, _ value: UInt8, at cycle: Int) {
 	}
 }
