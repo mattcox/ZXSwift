@@ -19,6 +19,10 @@ modules=(
 	"EmulatorKit:$root/EmulatorKit/Sources/EmulatorKit"
 	"AY38910:$root/AY38910/Sources/AY38910"
 	"ZXCore:$root/ZXSwift/Sources/ZXCore"
+	"Z80Core:$root/Z80/Sources/Z80Core"
+	# Z80Core is generic, so this specialises it for a flat-RAM bus: the
+	# size reported is the whole CPU's code.
+	"Z80CoreProbe:$root/ZXSwift/Scripts/EmbeddedProbes"
 )
 
 if [[ -z "${SWIFTC:-}" ]]; then

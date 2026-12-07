@@ -93,7 +93,8 @@ let package = Package(
 				"EmulatorKit",
 				.product(name: "EmulatorTesting", package: "EmulatorKit"),
 				"ZXSwift",
-				"Z80"
+				"Z80",
+				.product(name: "Z80Core", package: "Z80")
 			]
 		),
 		.executableTarget(
