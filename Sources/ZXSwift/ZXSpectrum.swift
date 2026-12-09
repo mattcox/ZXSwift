@@ -367,7 +367,9 @@ public final class ZXSpectrum {
 	public struct PortAccess {
 		unowned let spectrum: ZXSpectrum
 
-/// Reads a port.
+/// Reads a port as the CPU would at this T-state, with the same effects,
+/// such as the 128K's paging register taking the byte read from a port
+/// that decodes as `7FFD`.
 ///
 /// - Parameters:
 ///   - port: The full 16-bit port address.

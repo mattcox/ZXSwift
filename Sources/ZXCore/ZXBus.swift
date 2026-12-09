@@ -117,8 +117,12 @@ public struct ZXBus: Z80Bus, Sendable {
 		contention.ioWaitStates(port: port, at: cycle, highByteContended: memory.isContended(port))
 	}
 
-/// Each device answers the port addresses it decodes. Nothing answering
-/// reads as `FF`.
+/// Each device answers the port addresses it decodes. A port nothing
+/// answers reads the floating bus: the byte the ULA is fetching from the
+/// screen at that moment, or `FF` when it isn't fetching.
+///
+/// On the 128K, a read of a port that decodes as `7FFD` also writes the
+/// byte read to the paging register, as on the real machine.
 ///
 /// - Parameters:
 ///   - port: The full 16-bit port address.
@@ -127,22 +131,66 @@ public struct ZXBus: Z80Bus, Sendable {
 /// - Returns: The byte read.
 ///
 	public mutating func input(_ port: UInt16, at cycle: Int) -> UInt8 {
+		let value: UInt8
 		if port & 0x0001 == 0 {
 			// The ULA: keys in bits 0–4 (clear when held), the tape in bit 6.
 			//
 			ulaReadCount &+= 1
 			let keys = keyboard.read(selectingRows: UInt8(truncatingIfNeeded: port >> 8))
-			return 0xA0 | (earHigh ? 0x40 : 0) | keys
+			value = 0xA0 | (earHigh ? 0x40 : 0) | keys
 		}
-		if port & 0x00FF == 0x001F {
-			return kempston.rawValue
+		else if port & 0x00FF == 0x001F {
+			value = kempston.rawValue
 		}
-		if port & 0xC002 == 0xC000, let value = sound.ay?.readSelectedRegister() {
+		else if port & 0xC002 == 0xC000, let register = sound.ay?.readSelectedRegister() {
 			// FFFD: the AY's selected register (128K only).
 			//
-			return value
+			value = register
 		}
-		return 0xFF
+		else {
+			// The bus is sampled 3 T-states into the I/O cycle, after any
+			// delay.
+			//
+			value = floatingBus(at: cycle &+ ioWaitStates(port, at: cycle) &+ 3)
+		}
+		if port & 0x8002 == 0 && memory.model == .spectrum128k {
+			memory.writePagingRegister(value)
+		}
+		return value
+	}
+
+// What the data bus holds at a frame T-state when nothing drives it: the
+// screen byte the ULA is fetching, or FF. In each 8 T-states of a screen
+// line the ULA fetches a bitmap byte, its attribute, the next bitmap byte
+// and its attribute, then rests for 4.
+//
+// - Parameters:
+//   - cycle: The frame T-state.
+//
+// - Returns: The byte.
+//
+	private func floatingBus(at cycle: Int) -> UInt8 {
+		let model = memory.model
+		let sinceFirst = cycle &- model.firstScreenFetchCycle
+		guard sinceFirst >= 0 else {
+			return 0xFF
+		}
+		let line = sinceFirst / model.cyclesPerLine
+		let inLine = sinceFirst &- line &* model.cyclesPerLine
+		guard line < ZXScreen.activeHeight && inLine < ZXContention.contendedCyclesPerLine else {
+			return 0xFF
+		}
+		let column = (inLine >> 3) << 1 | (inLine >> 1) & 1
+		let offset: Int
+		switch inLine & 7 {
+			case 0, 2:
+				offset = ZXScreen.bitmapOffset(ofLine: line) &+ column
+			case 1, 3:
+				offset = ZXScreen.attributeOffset(ofLine: line) &+ column
+			default:
+				return 0xFF
+		}
+		return memory.pages.read(page: memory.screenPage, offset: offset)
 	}
 
 	public mutating func output(_ port: UInt16, _ value: UInt8, at cycle: Int) {

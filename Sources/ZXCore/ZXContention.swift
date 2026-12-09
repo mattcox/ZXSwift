@@ -37,6 +37,16 @@ public extension Model {
 		}
 	}
 
+/// The T-state at which the ULA fetches the first byte of the screen, a
+/// bitmap byte; it then fetches an attribute byte, and the next pair,
+/// every 8 T-states across the line. What it fetches is what a read of a
+/// port nothing answers sees: the floating bus.
+///
+	@inlinable
+	var firstScreenFetchCycle: Int {
+		firstContendedCycle &+ 3
+	}
+
 /// The first T-state of the frame at which the ULA delays the CPU: just
 /// before it starts fetching the first line of the screen.
 ///

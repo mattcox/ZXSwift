@@ -54,12 +54,8 @@ public struct ZXVideoRow: Sendable {
 		}
 		precondition(screen.count >= ZXScreen.screenByteCount, "The screen is too small")
 
-		// The bitmap's rows are interleaved: the address bits of y go third,
-		// row-in-character, then character row. The attributes follow the
-		// bitmap, one row of 32 per character row.
-		//
-		let bitmapRow = ((y & 0xC0) << 5) | ((y & 0x07) << 8) | ((y & 0x38) << 2)
-		let attributeRow = ZXScreen.bitmapByteCount &+ (y >> 3) &* 32
+		let bitmapRow = ZXScreen.bitmapOffset(ofLine: y)
+		let attributeRow = ZXScreen.attributeOffset(ofLine: y)
 		let source = UnsafeRawPointer(screen.baseAddress!)
 		withUnsafeMutableBytes(of: &cells) { cells in
 			cells.baseAddress!.copyMemory(from: source + bitmapRow, byteCount: 32)

@@ -41,6 +41,33 @@ public enum ZXScreen {
 ///
 	public static let screenByteCount = 6_912
 
+/// Where a line of the bitmap starts in screen memory. The lines are
+/// interleaved: the bits of `y` go third of the screen, then line within
+/// the character row, then character row.
+///
+/// - Parameters:
+///   - y: The line, 0 at the top, below ``activeHeight``.
+///
+/// - Returns: The offset from the start of the screen bank.
+///
+	@inlinable
+	public static func bitmapOffset(ofLine y: Int) -> Int {
+		((y & 0xC0) << 5) | ((y & 0x07) << 8) | ((y & 0x38) << 2)
+	}
+
+/// Where a line's attributes start in screen memory: they follow the
+/// bitmap, one row of 32 for each character row of 8 lines.
+///
+/// - Parameters:
+///   - y: The line, 0 at the top, below ``activeHeight``.
+///
+/// - Returns: The offset from the start of the screen bank.
+///
+	@inlinable
+	public static func attributeOffset(ofLine y: Int) -> Int {
+		bitmapByteCount &+ (y >> 3) &* 32
+	}
+
 /// The 16 colours as `0xAARRGGBB`, indexed as ``ZXVideo`` draws them: the
 /// eight at normal brightness, then the eight with BRIGHT set. Bright black
 /// is still black.

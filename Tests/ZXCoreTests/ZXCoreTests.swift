@@ -157,7 +157,7 @@ struct ZXBusTests {
 		var bus = ZXBus(model: .spectrum48K, rom: rom(.spectrum48K))
 		bus.kempston = [.left, .fire]
 		#expect(bus.input(0x001F, at: 0) == 0x12)
-		#expect(bus.input(0x00FF, at: 0) == 0xFF)
+		#expect(bus.input(0x00FF, at: 0) == 0xFF, "The floating bus, in the top border")
 	}
 
 	@Test("The AY answers FFFD and BFFD on the 128K only")
@@ -171,6 +171,45 @@ struct ZXBusTests {
 		bus48.output(0xFFFD, 0x08, at: 0)
 		bus48.output(0xBFFD, 0x0F, at: 0)
 		#expect(bus48.input(0xFFFD, at: 0) == 0xFF)
+	}
+
+	@Test("A port nothing answers reads the screen byte the ULA is fetching, or FF", arguments: [Model.spectrum48K, .spectrum128k])
+	func floatingBus(model: Model) {
+		var bus = ZXBus(model: model, rom: rom(model))
+		let screen = model == .spectrum128k ? 0xC000 : 0x4000
+		if model == .spectrum128k {
+			// The shadow screen, bank 7, paged in at C000 and shown.
+			//
+			bus.output(0x7FFD, 0x0F, at: 0)
+		}
+		for (offset, value) in [(0x0000, 0x11), (0x1800, 0x22), (0x0001, 0x33), (0x1801, 0x44), (0x0100, 0x55), (0x17FF, 0x66), (0x1AFF, 0x77)] {
+			bus.memory.write(UInt16(screen + offset), UInt8(value))
+		}
+
+		// Port 00FF isn't contended, so the bus is sampled 3 T-states into
+		// the cycle.
+		//
+		let first = model.firstScreenFetchCycle - 3
+		let line = model.cyclesPerLine
+		let read = { (cycle: Int) in bus.input(0x00FF, at: cycle) }
+		#expect(read(first - 1) == 0xFF, "Before the screen")
+		#expect([read(first), read(first + 1), read(first + 2), read(first + 3)] == [0x11, 0x22, 0x33, 0x44])
+		#expect((4..<8).allSatisfy { read(first + $0) == 0xFF }, "The ULA rests for 4 T-states")
+		#expect(read(first + line) == 0x55, "Line 1 is 256 bytes on")
+		#expect(read(first + 191 * line + 122) == 0x66 && read(first + 191 * line + 123) == 0x77, "The last pair")
+		#expect(read(first + 191 * line + 128) == 0xFF, "The right border")
+		#expect(read(first + 192 * line) == 0xFF, "The bottom border")
+	}
+
+	@Test("On the 128K, reading a port that decodes as 7FFD pages with the byte read")
+	func readingPagingPortWrites() {
+		var bus128 = ZXBus(model: .spectrum128k, rom: rom(.spectrum128k))
+		#expect(bus128.input(0x7FFD, at: 0) == 0xFF)
+		#expect(bus128.memory.pagingRegister == 0xFF && bus128.memory.isPagingLocked)
+
+		var bus48 = ZXBus(model: .spectrum48K, rom: rom(.spectrum48K))
+		_ = bus48.input(0x7FFD, at: 0)
+		#expect(bus48.memory.pagingRegister == 0x00)
 	}
 
 	@Test("Paging takes effect on the 7FFD write itself")
