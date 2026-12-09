@@ -2,7 +2,8 @@
 //  ZXTape.swift
 //  ZXSwift
 //
-//  Created by Codex on 2026-03-30.
+//  Created by Matt Cox on 31/03/2026.
+//  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
 import Foundation
@@ -13,12 +14,28 @@ import Compression
 // Tape files are parsed in ZXCore, on byte arrays. This adds what a desktop
 // host needs: files as `Data`, zlib for compressed TZX CSW blocks, saving
 // tapes in snapshots, and the deck the machine plays from.
+//
 
 extension ZXTapeImage {
+/// Parses a TAP or TZX file with the default options.
+///
+/// - Parameters:
+///   - data: The whole file.
+///
+/// - Throws: ``ZXError/invalidTapeImage(reason:)`` if it can't be parsed.
+///
 	public init(data: Data) throws {
 		try self.init(data: data, tzxParsingOptions: .default)
 	}
 
+/// Parses a TAP or TZX file.
+///
+/// - Parameters:
+///   - data: The whole file.
+///   - tzxParsingOptions: How to resolve a TZX file's control blocks.
+///
+/// - Throws: ``ZXError/invalidTapeImage(reason:)`` if it can't be parsed.
+///
 	public init(data: Data, tzxParsingOptions: TZXParsingOptions) throws {
 		do {
 			try self.init(bytes: [UInt8](data), tzxParsingOptions: tzxParsingOptions, inflate: Self.inflateZlib)
@@ -28,11 +45,16 @@ extension ZXTapeImage {
 		}
 	}
 
+/// The blocks a TAP file can hold, as a TAP file.
+///
+/// - Returns: The file.
+///
 	public func encodedTAPData() -> Data {
 		Data(encodedTAPBytes())
 	}
 
-	/// zlib decompression, where the platform has it.
+/// zlib decompression, where the platform has it.
+///
 	static var inflateZlib: Inflate? {
 #if canImport(Compression)
 		{ compressed in
@@ -84,6 +106,7 @@ extension ZXTapeImage: Codable {
 
 // Saved as before ZXCore held the block: byte fields as `Data`, the kind by
 // name, and the loader's fields spelled out.
+//
 extension ZXTapeBlock: Codable {
 	enum CodingKeys: String, CodingKey {
 		case flag
@@ -165,18 +188,28 @@ extension ZXTapeBlock: Codable {
 	}
 }
 
+/// The tape in the machine's deck: its blocks, and which plays next.
+///
 struct ZXTapeDeck {
 	private var blocks: [ZXTapeBlock] = []
+
+/// The block that plays next.
+///
 	private(set) var index: Int = 0
 
-	/// Changes whenever the deck's contents or position change, so callers can
-	/// cheaply tell whether anything happened since they last looked.
+/// Changes whenever the deck's contents or position change, so callers can
+/// cheaply tell whether anything happened since they last looked.
+///
 	private(set) var revision: Int = 0
 
+/// The blocks left, including the one that plays next.
+///
 	var remainingBlocks: Int {
 		max(0, blocks.count - index)
 	}
 
+/// The block that plays next, or `nil` at the end of the tape.
+///
 	var currentBlock: ZXTapeBlock? {
 		guard index < blocks.count else {
 			return nil
@@ -184,18 +217,29 @@ struct ZXTapeDeck {
 		return blocks[index]
 	}
 
+/// Puts a tape in, rewound.
+///
+/// - Parameters:
+///   - tape: The tape.
+///
 	mutating func insert(_ tape: ZXTapeImage) {
 		blocks = tape.blocks
 		index = 0
 		revision &+= 1
 	}
 
+/// Takes the tape out.
+///
 	mutating func eject() {
 		blocks = []
 		index = 0
 		revision &+= 1
 	}
 
+/// Moves past the block that plays next.
+///
+/// - Returns: That block, or `nil` at the end of the tape.
+///
 	mutating func consumeNextBlock() -> ZXTapeBlock? {
 		guard index < blocks.count else {
 			return nil
@@ -207,11 +251,21 @@ struct ZXTapeDeck {
 		return block
 	}
 
+/// Adds a block the save trap wrote to the end of the tape.
+///
+/// - Parameters:
+///   - flag: The flag byte.
+///   - payload: The bytes saved.
+///
 	mutating func append(flag: UInt8, payload: [UInt8]) {
 		blocks.append(ZXTapeBlock(flag: flag, payload: payload))
 		revision &+= 1
 	}
 
+/// Every block on the tape, played or not.
+///
+/// - Returns: The tape, or `nil` if it is empty.
+///
 	func makeTapeImage() -> ZXTapeImage? {
 		guard !blocks.isEmpty else {
 			return nil
@@ -219,15 +273,34 @@ struct ZXTapeDeck {
 		return ZXTapeImage(blocks: blocks)
 	}
 
+/// The deck, as saved in a machine snapshot.
+///
 	struct Snapshot: Sendable, Codable {
+/// Every block on the tape.
+///
 		let blocks: [ZXTapeBlock]
+
+/// The block that plays next.
+///
 		let index: Int
 	}
 
+/// Captures the deck.
+///
+/// - Returns: The snapshot.
+///
 	func makeSnapshot() -> Snapshot {
 		Snapshot(blocks: blocks, index: index)
 	}
 
+/// Puts back a captured deck.
+///
+/// - Parameters:
+///   - snapshot: The deck to restore.
+///
+/// - Throws: ``ZXError/invalidSnapshot(reason:)`` if its position is out of
+/// range.
+///
 	mutating func restore(snapshot: Snapshot) throws {
 		guard snapshot.index >= 0 && snapshot.index <= snapshot.blocks.count else {
 			throw ZXError.invalidSnapshot(

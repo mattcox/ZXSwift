@@ -2,6 +2,7 @@
 //  ZXTapeImage.swift
 //  ZXCore
 //
+//  Created by Matt Cox on 31/03/2026.
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
@@ -9,19 +10,42 @@
 ///
 /// A TZX file's control blocks (loops, calls, jumps, selections) are
 /// resolved as it is parsed, so ``blocks`` is the order the tape plays in.
+///
 public struct ZXTapeImage: Equatable, Sendable {
 	private static let tzxSignature: [UInt8] = [0x5A, 0x58, 0x54, 0x61, 0x70, 0x65, 0x21, 0x1A] // "ZXTape!\x1A"
 	private static let tzxHeaderLength = 10
 
+/// Which option a TZX select block takes. The emulator plays on unattended,
+/// so it can't ask.
+///
 	public enum TZXSelectChoicePolicy: Equatable, Sendable {
+/// The first option.
+///
 		case firstOption
+
+/// The option at this index. Out of range is an error.
+///
 		case optionIndex(Int)
 	}
 
+/// How to resolve a TZX file's control blocks.
+///
 	public struct TZXParsingOptions: Equatable, Sendable {
+/// Whether "stop the tape if in 48K mode" blocks end the tape.
+///
 		public var stopTapeIf48K: Bool
+
+/// Which option select blocks take.
+///
 		public var selectChoicePolicy: TZXSelectChoicePolicy
 
+/// Initialize a new set of options.
+///
+/// - Parameters:
+///   - stopTapeIf48K: Whether "stop the tape if in 48K mode" blocks end
+///   the tape.
+///   - selectChoicePolicy: Which option select blocks take.
+///
 		public init(
 			stopTapeIf48K: Bool = false,
 			selectChoicePolicy: TZXSelectChoicePolicy = .firstOption
@@ -30,25 +54,38 @@ public struct ZXTapeImage: Equatable, Sendable {
 			self.selectChoicePolicy = selectChoicePolicy
 		}
 
+/// Play on through "stop if 48K" blocks, and take the first option.
+///
 		public static let `default` = TZXParsingOptions()
 	}
 
-	/// Decompresses zlib data, returning `nil` if it is invalid.
+/// Decompresses zlib data, returning `nil` if it is invalid.
+///
 	public typealias Inflate = ([UInt8]) -> [UInt8]?
 
+/// The blocks, in the order the tape plays them.
+///
 	public let blocks: [ZXTapeBlock]
 
+/// Initialize a new tape image from blocks.
+///
+/// - Parameters:
+///   - blocks: The blocks, in the order the tape plays them.
+///
 	public init(blocks: [ZXTapeBlock]) {
 		self.blocks = blocks
 	}
 
-	/// Parses a TAP or TZX file.
-	///
-	/// - Parameters:
-	///   - bytes: The whole file.
-	///   - tzxParsingOptions: How to resolve a TZX file's control blocks.
-	///   - inflate: Decompresses zlib data, for TZX CSW blocks that use it.
-	///     Without it, such a block is an error.
+/// Parses a TAP or TZX file.
+///
+/// - Parameters:
+///   - bytes: The whole file.
+///   - tzxParsingOptions: How to resolve a TZX file's control blocks.
+///   - inflate: Decompresses zlib data, for TZX CSW blocks that use it.
+///   Without it, such a block is an error.
+///
+/// - Throws: ``ZXTapeError`` if the file can't be parsed.
+///
 	public init(
 		bytes: [UInt8],
 		tzxParsingOptions: TZXParsingOptions = .default,
@@ -62,8 +99,11 @@ public struct ZXTapeImage: Equatable, Sendable {
 		}
 	}
 
-	/// The blocks a TAP file can hold, as a TAP file. Blocks that only a TZX
-	/// file can describe are left out.
+/// The blocks a TAP file can hold, as a TAP file. Blocks that only a TZX
+/// file can describe are left out.
+///
+/// - Returns: The file.
+///
 	public func encodedTAPBytes() -> [UInt8] {
 		var output: [UInt8] = []
 		for block in blocks {
@@ -78,6 +118,13 @@ public struct ZXTapeImage: Equatable, Sendable {
 		return output
 	}
 
+// Whether a file starts with the TZX signature.
+//
+// - Parameters:
+//   - data: The file.
+//
+// - Returns: Whether it is a TZX file.
+//
 	private static func isTZXData(_ data: [UInt8]) -> Bool {
 		guard data.count >= tzxHeaderLength else {
 			return false
@@ -85,6 +132,16 @@ public struct ZXTapeImage: Equatable, Sendable {
 		return data.prefix(tzxSignature.count).elementsEqual(tzxSignature)
 	}
 
+// Parses a TAP file: each block is a 2-byte length, then the flag, payload
+// and checksum.
+//
+// - Parameters:
+//   - data: The file.
+//
+// - Returns: The blocks.
+//
+// - Throws: ``ZXTapeError`` if the file is malformed.
+//
 	private static func parseTAPBlocks(from data: [UInt8]) throws(ZXTapeError) -> [ZXTapeBlock] {
 		var parsedBlocks: [ZXTapeBlock] = []
 		parsedBlocks.reserveCapacity(32)
@@ -133,30 +190,89 @@ public struct ZXTapeImage: Equatable, Sendable {
 		return parsedBlocks
 	}
 
+// One TZX block as read, before the control blocks are followed.
+//
 	private enum ParsedTZXEntry {
+/// A block that plays.
+///
 		case playable(ZXTapeBlock)
+
+/// Jump to another block.
+///
 		case jump(relativeOffset: Int16)
+
+/// Play the blocks up to the loop end this many times.
+///
 		case loopStart(repetitions: Int)
+
+/// The end of a loop.
+///
 		case loopEnd
+
+/// Play each of these blocks in turn, returning after each.
+///
 		case callSequence(relativeOffsets: [Int16])
+
+/// Return from a call.
+///
 		case returnSequence
+
+/// Let the user choose which block to play next.
+///
 		case select(relativeOffsets: [Int16])
+
+/// Stop the tape on a 48K machine.
+///
 		case stopTapeIf48K
+
+/// Set the level the next block starts at.
+///
 		case setSignalLevel(high: Bool)
 	}
 
+// A loop being played.
+//
 	private struct TZXLoopFrame {
+/// The first block of the loop.
+///
 		let bodyStartIndex: Int
+
+/// The times left to play it.
+///
 		var remainingIterations: Int
 	}
 
+// A call sequence being played.
+//
 	private struct TZXCallFrame {
+/// The call block.
+///
 		let callEntryIndex: Int
+
+/// The block after it, to go on to when the calls are done.
+///
 		let returnIndex: Int
+
+/// The blocks to call, relative to the call block.
+///
 		let relativeOffsets: [Int16]
+
+/// The next of them to call.
+///
 		var nextOffsetIndex: Int
 	}
 
+// Reads every block of a TZX file, then follows its control blocks.
+//
+// - Parameters:
+//   - data: The file.
+//   - options: How to resolve the control blocks.
+//   - inflate: Decompresses zlib data, if the host can.
+//
+// - Returns: The blocks, in the order they play.
+//
+// - Throws: ``ZXTapeError`` if the file is malformed.
+//
 	private static func parseTZXBlocks(
 		from data: [UInt8],
 		options: TZXParsingOptions,
@@ -466,6 +582,7 @@ public struct ZXTapeImage: Equatable, Sendable {
 					parsedEntries.append(.returnSequence)
 
 				// Metadata blocks we can safely ignore for playback.
+				//
 				case 0x21:
 					guard offset < data.count else {
 						throw ZXTapeError(reason: "Truncated TZX group-start block at byte \(blockStartOffset).")
@@ -588,6 +705,19 @@ public struct ZXTapeImage: Equatable, Sendable {
 		return try resolveTZXPlayableBlocks(from: parsedEntries, options: options)
 	}
 
+// Follows a TZX file's jumps, loops, calls and selections to give the
+// blocks in the order they play. Stops with an error if it runs for too
+// long, which only a file that loops forever does.
+//
+// - Parameters:
+//   - entries: The blocks as read.
+//   - options: How to resolve the control blocks.
+//
+// - Returns: The blocks, in the order they play.
+//
+// - Throws: ``ZXTapeError`` if a jump goes out of range, or the file loops for
+// too long.
+//
 	private static func resolveTZXPlayableBlocks(
 		from entries: [ParsedTZXEntry],
 		options: TZXParsingOptions
@@ -732,6 +862,19 @@ public struct ZXTapeImage: Equatable, Sendable {
 		return resolved
 	}
 
+// The block a jump lands on. `allowsPastEnd` allows the position just past
+// the last block, which ends the tape.
+//
+// - Parameters:
+//   - currentIndex: The jumping block.
+//   - relativeOffset: The jump, relative to the jumping block.
+//   - entryCount: The number of blocks.
+//   - allowsPastEnd: Whether the jump may land just past the last block.
+//
+// - Returns: The block it lands on.
+//
+// - Throws: ``ZXTapeError`` if it lands out of range.
+//
 	private static func controlFlowTargetIndex(
 		from currentIndex: Int,
 		relativeOffset: Int16,
@@ -748,6 +891,16 @@ public struct ZXTapeImage: Equatable, Sendable {
 		return targetIndex
 	}
 
+// The option a select block takes, or `nil` if it has none.
+//
+// - Parameters:
+//   - relativeOffsets: The options' offsets.
+//   - policy: Which option to take.
+//
+// - Returns: The offset taken, or `nil` if there are no options.
+//
+// - Throws: ``ZXTapeError`` if the policy's option doesn't exist.
+//
 	private static func selectedSelectOffset(
 		from relativeOffsets: [Int16],
 		policy: TZXSelectChoicePolicy
@@ -770,6 +923,16 @@ public struct ZXTapeImage: Equatable, Sendable {
 		}
 	}
 
+// Reads a select block's options as offsets to their blocks.
+//
+// - Parameters:
+//   - payload: The block's payload.
+//   - blockStartOffset: Where the block starts in the file, for errors.
+//
+// - Returns: Each option's offset.
+//
+// - Throws: ``ZXTapeError`` if the file is malformed.
+//
 	private static func parseSelectBlock(
 		_ payload: [UInt8],
 		blockStartOffset: Int
@@ -811,6 +974,17 @@ public struct ZXTapeImage: Equatable, Sendable {
 		return relativeOffsets
 	}
 
+// Reads a standard-speed data block, as in a TAP file.
+//
+// - Parameters:
+//   - blockBytes: The flag, payload and checksum.
+//   - pauseMilliseconds: The pause after the block.
+//   - blockStartOffset: Where the block starts in the file, for errors.
+//
+// - Returns: The block.
+//
+// - Throws: ``ZXTapeError`` if the file is malformed.
+//
 	private static func parseStandardSpeedBlock(
 		blockBytes: [UInt8],
 		pauseMilliseconds: Int,
@@ -832,6 +1006,18 @@ public struct ZXTapeImage: Equatable, Sendable {
 		)
 	}
 
+// Reads a CSW recording block into a sequence of pulses.
+//
+// - Parameters:
+//   - payload: The block's payload.
+//   - blockStartOffset: Where the block starts in the file, for errors.
+//   - inflate: Decompresses zlib data, if the host can.
+//
+// - Returns: The block.
+//
+// - Throws: ``ZXTapeError`` if the block is malformed, or compressed and can't
+// be decompressed.
+//
 	private static func parseCSWRecordingBlock(
 		_ payload: [UInt8],
 		blockStartOffset: Int,
@@ -882,22 +1068,58 @@ public struct ZXTapeImage: Equatable, Sendable {
 		)
 	}
 
+// One symbol of a generalised data block: its pulses, and how it sets the
+// level as it starts.
+//
 	private struct TZXGeneralizedSymbol {
+/// How the symbol sets the level as it starts, in bits 0 and 1.
+///
 		let flags: UInt8
+
+/// The pulse lengths. Zero ends the symbol early.
+///
 		let pulseCycles: [Int]
 	}
 
+// How a generalised data block's symbol sets the level as it starts.
+//
 	private enum TZXGeneralizedStartPolarity: Int {
+/// Flips it.
+///
 		case opposite = 0
+
+/// Keeps it.
+///
 		case same = 1
+
+/// Sets it low.
+///
 		case forceLow = 2
+
+/// Sets it high.
+///
 		case forceHigh = 3
 
+/// Initialize a new polarity from a symbol's flags.
+///
+/// - Parameters:
+///   - flags: The flags. Only bits 0 and 1 count.
+///
 		init(flags: UInt8) {
 			self = TZXGeneralizedStartPolarity(rawValue: Int(flags & 0x03)) ?? .opposite
 		}
 	}
 
+// Reads a generalised data block into an event sequence.
+//
+// - Parameters:
+//   - payload: The block's payload.
+//   - blockStartOffset: Where the block starts in the file, for errors.
+//
+// - Returns: The block.
+//
+// - Throws: ``ZXTapeError`` if the file is malformed.
+//
 	private static func parseGeneralizedDataBlock(
 		_ payload: [UInt8],
 		blockStartOffset: Int
@@ -1043,10 +1265,24 @@ public struct ZXTapeImage: Equatable, Sendable {
 		)
 	}
 
+// A generalised data block's alphabet size, where 0 means 256.
+//
+// - Parameters:
+//   - rawValue: The stored size.
+//
+// - Returns: The size.
+//
 	private static func generalizedAlphabetCount(from rawValue: UInt8) -> Int {
 		rawValue == 0 ? 256 : Int(rawValue)
 	}
 
+// The bits it takes to number every symbol of an alphabet.
+//
+// - Parameters:
+//   - alphabetCount: The alphabet's size.
+//
+// - Returns: The bits per symbol: 0 for an alphabet of one.
+//
 	private static func bitsPerGeneralizedSymbol(forAlphabetCount alphabetCount: Int) -> Int {
 		guard alphabetCount > 1 else {
 			return 0
@@ -1060,6 +1296,20 @@ public struct ZXTapeImage: Equatable, Sendable {
 		return bits
 	}
 
+// Reads a generalised data block's symbol table.
+//
+// - Parameters:
+//   - payload: The block's payload.
+//   - offset: Where the table starts, advanced past it.
+//   - symbolCount: The number of symbols.
+//   - maxPulsesPerSymbol: The pulses stored for each symbol.
+//   - blockStartOffset: Where the block starts in the file, for errors.
+//   - contextName: Which table it is, pilot or data, for errors.
+//
+// - Returns: The symbols.
+//
+// - Throws: ``ZXTapeError`` if the file is malformed.
+//
 	private static func parseGeneralizedSymbols(
 		in payload: [UInt8],
 		offset: inout Int,
@@ -1123,6 +1373,15 @@ public struct ZXTapeImage: Equatable, Sendable {
 		return symbols
 	}
 
+// Reads one symbol number from a bit stream, most significant bit first.
+//
+// - Parameters:
+//   - data: The bit stream.
+//   - bitsPerSymbol: The bits per symbol.
+//   - bitOffset: Where to read, advanced past the symbol.
+//
+// - Returns: The symbol's number.
+//
 	private static func readGeneralizedSymbolIndex(
 		from data: [UInt8],
 		bitsPerSymbol: Int,
@@ -1144,6 +1403,16 @@ public struct ZXTapeImage: Equatable, Sendable {
 		return index
 	}
 
+// Adds a symbol's pulses to an event sequence.
+//
+// - Parameters:
+//   - symbol: The symbol.
+//   - allEvents: The sequence to add to.
+//   - maxEventCount: The most events a block may have.
+//   - blockStartOffset: Where the block starts in the file, for errors.
+//
+// - Throws: ``ZXTapeError`` if the block has too many events.
+//
 	private static func appendGeneralizedSymbolEvents(
 		_ symbol: TZXGeneralizedSymbol,
 		into allEvents: inout [ZXTapeSignalEvent],
@@ -1188,6 +1457,18 @@ public struct ZXTapeImage: Equatable, Sendable {
 		}
 	}
 
+// Adds one event to a sequence. Events with no wait are dropped, and a
+// block with too many events is an error.
+//
+// - Parameters:
+//   - action: What happens to the level.
+//   - cycles: The wait afterwards.
+//   - events: The sequence to add to.
+//   - maxEventCount: The most events a block may have.
+//   - blockStartOffset: Where the block starts in the file, for errors.
+//
+// - Throws: ``ZXTapeError`` if the block has too many events.
+//
 	private static func appendGeneralizedEvent(
 		action: ZXTapeSignalAction,
 		cycles: Int,
@@ -1207,6 +1488,17 @@ public struct ZXTapeImage: Equatable, Sendable {
 		events.append(.init(action: action, cycles: cycles))
 	}
 
+// Decodes run-length encoded CSW data: each byte is a pulse length in
+// samples, or 0 followed by a 4-byte length.
+//
+// - Parameters:
+//   - stream: The encoded data.
+//   - blockStartOffset: Where the block starts in the file, for errors.
+//
+// - Returns: Each pulse's length in samples.
+//
+// - Throws: ``ZXTapeError`` if the file is malformed.
+//
 	private static func decodeCSWRLEPulseCounts(
 		_ stream: [UInt8],
 		blockStartOffset: Int
@@ -1239,6 +1531,17 @@ public struct ZXTapeImage: Equatable, Sendable {
 		return counts
 	}
 
+// Decodes zlib-compressed CSW data. Without `inflate`, it is an error.
+//
+// - Parameters:
+//   - stream: The compressed data.
+//   - blockStartOffset: Where the block starts in the file, for errors.
+//   - inflate: Decompresses zlib data, if the host can.
+//
+// - Returns: Each pulse's length in samples.
+//
+// - Throws: ``ZXTapeError`` if the data can't be decompressed or is malformed.
+//
 	private static func decodeCSWZRLEPulseCounts(
 		_ stream: [UInt8],
 		blockStartOffset: Int,
@@ -1256,6 +1559,14 @@ public struct ZXTapeImage: Equatable, Sendable {
 	}
 
 
+// Converts a length in samples into T-states at 3.5 MHz, rounded, at least 1.
+//
+// - Parameters:
+//   - sampleCount: The length in samples.
+//   - sampleRate: The samples per second.
+//
+// - Returns: The length in T-states.
+//
 	private static func sampleCountToCycles(_ sampleCount: Int, sampleRate: Int) -> Int {
 		guard sampleCount > 0 else {
 			return 1
@@ -1266,25 +1577,64 @@ public struct ZXTapeImage: Equatable, Sendable {
 		return max(1, Int(rounded))
 	}
 
+// A byte as two hex digits, for error messages.
+//
+// - Parameters:
+//   - value: The byte.
+//
+// - Returns: The hex.
+//
 	private static func hexByte(_ value: UInt8) -> String {
 		let digits: [Character] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
 		return String([digits[Int(value >> 4)], digits[Int(value & 0x0F)]])
 	}
 
+// Reads a little-endian 16-bit value.
+//
+// - Parameters:
+//   - data: The file.
+//   - offset: Where the value starts.
+//
+// - Returns: The value.
+//
 	private static func readUInt16LE(from data: [UInt8], at offset: Int) -> UInt16 {
 		UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
 	}
 
+// Reads a little-endian signed 16-bit value.
+//
+// - Parameters:
+//   - data: The file.
+//   - offset: Where the value starts.
+//
+// - Returns: The value.
+//
 	private static func readInt16LE(from data: [UInt8], at offset: Int) -> Int16 {
 		Int16(bitPattern: readUInt16LE(from: data, at: offset))
 	}
 
+// Reads a little-endian 24-bit value.
+//
+// - Parameters:
+//   - data: The file.
+//   - offset: Where the value starts.
+//
+// - Returns: The value.
+//
 	private static func readUInt24LE(from data: [UInt8], at offset: Int) -> UInt32 {
 		UInt32(data[offset])
 			| (UInt32(data[offset + 1]) << 8)
 			| (UInt32(data[offset + 2]) << 16)
 	}
 
+// Reads a little-endian 32-bit value.
+//
+// - Parameters:
+//   - data: The file.
+//   - offset: Where the value starts.
+//
+// - Returns: The value.
+//
 	private static func readUInt32LE(from data: [UInt8], at offset: Int) -> UInt32 {
 		UInt32(data[offset])
 			| (UInt32(data[offset + 1]) << 8)
@@ -1294,10 +1644,17 @@ public struct ZXTapeImage: Equatable, Sendable {
 }
 
 /// Why a tape file couldn't be parsed.
+///
 public struct ZXTapeError: Error, Equatable, Sendable {
-	/// What is wrong, and at which byte of the file.
+/// What is wrong, and at which byte of the file.
+///
 	public let reason: String
 
+/// Initialize a new error.
+///
+/// - Parameters:
+///   - reason: What is wrong, and at which byte of the file.
+///
 	public init(reason: String) {
 		self.reason = reason
 	}

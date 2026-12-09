@@ -2,13 +2,23 @@
 //  Model.swift
 //  ZXCore
 //
-//  Copyright © 2024–2026 Matt Cox. All rights reserved.
+//  Created by Matt Cox on 30/03/2026.
+//  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
 /// A Spectrum model, and the hardware facts that differ between them.
+///
 public enum Model {
+/// The original 16K Spectrum.
+///
 	case spectrum16K
+
+/// The 48K Spectrum and Spectrum+.
+///
 	case spectrum48K
+
+/// The Spectrum 128, with paged RAM and an AY sound chip.
+///
 	case spectrum128k
 }
 
@@ -26,7 +36,10 @@ extension Model: Sendable {
 
 // The hardware facts are `@inlinable` because the machine loop reads some of
 // them on every instruction; inlined, each one folds down to a constant.
+//
 public extension Model {
+/// The model's short name, such as "48K".
+///
 	var displayName: String {
 		switch self {
 			case .spectrum16K:
@@ -38,6 +51,8 @@ public extension Model {
 		}
 	}
 
+/// The RAM, in bytes.
+///
 	@inlinable
 	var ramSize: Int {
 		switch self {
@@ -50,6 +65,8 @@ public extension Model {
 		}
 	}
 
+/// The ROM, in bytes: one 16 KiB ROM, or two on the 128K.
+///
 	@inlinable
 	var romSize: Int {
 		switch self {
@@ -62,6 +79,8 @@ public extension Model {
 		}
 	}
 
+/// The T-states from one frame interrupt to the next.
+///
 	@inlinable
 	var cyclesPerFrame: Int {
 		switch self {
@@ -72,12 +91,15 @@ public extension Model {
 		}
 	}
 
-	/// Cycle budget for a host-driven 60Hz update slice.
+/// Cycle budget for a host-driven 60Hz update slice.
+///
 	@inlinable
 	var hostFrameCycleBudget60Hz: Int {
 		cpuClockHz / 60
 	}
 
+/// The CPU clock, in hertz.
+///
 	@inlinable
 	var cpuClockHz: Int {
 		switch self {
@@ -88,6 +110,8 @@ public extension Model {
 		}
 	}
 
+/// The rate the machine makes sound samples at, in hertz.
+///
 	@inlinable
 	var audioSampleRate: Int {
 		44_100
@@ -96,6 +120,7 @@ public extension Model {
 
 #if !hasFeature(Embedded)
 // Codable isn't available in Embedded Swift; desktop builds save it in snapshots.
+//
 extension Model: Codable {
 }
 #endif

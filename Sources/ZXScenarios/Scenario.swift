@@ -2,6 +2,7 @@
 //  Scenario.swift
 //  ZXScenarios
 //
+//  Created by Matt Cox on 06/12/2026.
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
@@ -13,14 +14,32 @@ import ZXSwift
 /// Scenarios are shared by `ZXBench` (to measure speed) and the golden
 /// regression tests (to prove behaviour hasn't changed). They only use the
 /// ROMs bundled with ZXSwift, so they need no external files.
+///
 public struct Scenario: Sendable {
+/// The name the benchmark and goldens know it by, such as "boot-48k".
+///
 	public let name: String
+
+/// The Spectrum it runs on.
+///
 	public let model: Model
+
+/// The keys it presses, and when.
+///
 	public let keys: ZXKeyScript
 
-	/// Host frames (60 Hz) to keep running after the key script finishes.
+/// Host frames (60 Hz) to keep running after the key script finishes.
+///
 	public let trailingFrames: Int
 
+/// Initialize a new scenario.
+///
+/// - Parameters:
+///   - name: The name the benchmark and goldens know it by.
+///   - model: The Spectrum it runs on.
+///   - keys: The keys it presses, and when.
+///   - trailingFrames: Host frames to keep running after the keys.
+///
 	public init(name: String, model: Model, keys: ZXKeyScript = ZXKeyScript(), trailingFrames: Int) {
 		self.name = name
 		self.model = model
@@ -28,38 +47,48 @@ public struct Scenario: Sendable {
 		self.trailingFrames = trailingFrames
 	}
 
-	/// The total number of host frames the scenario runs for.
+/// The total number of host frames the scenario runs for.
+///
 	public var frameCount: Int {
 		keys.frameCount + trailingFrames
 	}
 }
 
 extension Scenario {
-	/// Host frames to wait for the ROM to finish booting before typing.
+/// Host frames to wait for the ROM to finish booting before typing.
+///
 	static let bootFrames = 150
 
-	/// Boot a 48K Spectrum to the copyright message.
+/// Boot a 48K Spectrum to the copyright message.
+///
 	public static let boot48K = Scenario(
 		name: "boot-48k",
 		model: .spectrum48K,
 		trailingFrames: 300
 	)
 
-	/// Boot a 128K Spectrum to the start-up menu.
+/// Boot a 128K Spectrum to the start-up menu.
+///
 	public static let boot128K = Scenario(
 		name: "boot-128k",
 		model: .spectrum128k,
 		trailingFrames: 300
 	)
 
-	/// A busy 48K BASIC program, exercising the ROM's floating point
-	/// calculator, PRINT and the screen:
-	///
-	///     10 FOR I=1 TO 1E9: PRINT AT 0,0;I^0.5: NEXT I
-	///     RUN
-	///
-	/// In 48K BASIC keywords come from single key presses in K mode (F is FOR,
-	/// P is PRINT, N is NEXT, R is RUN) and symbols need Symbol Shift.
+/// A busy 48K BASIC program, exercising the ROM's floating point
+/// calculator, PRINT and the screen:
+///
+///     10 FOR I=1 TO 1E9: PRINT AT 0,0;I^0.5: NEXT I
+///     RUN
+///
+/// In 48K BASIC keywords come from single key presses in K mode (F is FOR,
+/// P is PRINT, N is NEXT, R is RUN) and symbols need Symbol Shift.
+///
+/// - Parameters:
+///   - runFrames: Host frames to let the program run.
+///
+/// - Returns: The scenario.
+///
 	public static func basic48K(runFrames: Int = 600) -> Scenario {
 		var keys = ZXKeyScript()
 		keys.wait(frames: bootFrames)
@@ -95,14 +124,20 @@ extension Scenario {
 		return Scenario(name: "basic-48k", model: .spectrum48K, keys: keys, trailingFrames: runFrames)
 	}
 
-	/// The same kind of workload in 128 BASIC, adding PLAY so the AY sound
-	/// chip and 128K paging are exercised too:
-	///
-	///     10 FOR i=1 TO 1e9: PRINT AT 0,0;i^0.5: PLAY "ceg": NEXT i
-	///     RUN
-	///
-	/// The 128K editor takes keywords spelled out, so this is typed as text
-	/// after picking "128 BASIC" from the start-up menu.
+/// The same kind of workload in 128 BASIC, adding PLAY so the AY sound
+/// chip and 128K paging are exercised too:
+///
+///     10 FOR i=1 TO 1e9: PRINT AT 0,0;i^0.5: PLAY "ceg": NEXT i
+///     RUN
+///
+/// The 128K editor takes keywords spelled out, so this is typed as text
+/// after picking "128 BASIC" from the start-up menu.
+///
+/// - Parameters:
+///   - runFrames: Host frames to let the program run.
+///
+/// - Returns: The scenario.
+///
 	public static func basic128K(runFrames: Int = 600) -> Scenario {
 		var keys = ZXKeyScript()
 		keys.wait(frames: bootFrames)
@@ -115,7 +150,8 @@ extension Scenario {
 		return Scenario(name: "basic-128k", model: .spectrum128k, keys: keys, trailingFrames: runFrames)
 	}
 
-	/// Every machine scenario, in the order the benchmark reports them.
+/// Every machine scenario, in the order the benchmark reports them.
+///
 	public static var all: [Scenario] {
 		[.boot48K, .boot128K, .basic48K(), .basic128K()]
 	}

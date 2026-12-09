@@ -2,14 +2,17 @@
 //  ZXContention.swift
 //  ZXCore
 //
+//  Created by Matt Cox on 07/12/2026.
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
 // The frame timing of each model: when the interrupt fires and when the ULA
 // fights the CPU for memory. Figures from the Fuse emulator and the World of
 // Spectrum FAQ.
+//
 public extension Model {
-	/// T-states per scanline, border included.
+/// T-states per scanline, border included.
+///
 	@inlinable
 	var cyclesPerLine: Int {
 		switch self {
@@ -20,9 +23,10 @@ public extension Model {
 		}
 	}
 
-	/// How long the ULA holds the INT line at the start of each frame. An
-	/// instruction must end within it, with interrupts enabled, for the CPU to
-	/// see the interrupt.
+/// How long the ULA holds the INT line at the start of each frame. An
+/// instruction must end within it, with interrupts enabled, for the CPU to
+/// see the interrupt.
+///
 	@inlinable
 	var interruptLength: Int {
 		switch self {
@@ -33,8 +37,9 @@ public extension Model {
 		}
 	}
 
-	/// The first T-state of the frame at which the ULA delays the CPU: just
-	/// before it starts fetching the first line of the screen.
+/// The first T-state of the frame at which the ULA delays the CPU: just
+/// before it starts fetching the first line of the screen.
+///
 	@inlinable
 	var firstContendedCycle: Int {
 		switch self {
@@ -61,28 +66,46 @@ public extension Model {
 /// It is worked out from the frame T-state each time, rather than looked up
 /// in a table, because a table for a whole frame is 70 KB, too much for a
 /// microcontroller's RAM.
+///
 public struct ZXContention: Sendable {
+/// The frame T-state of the first contended access.
+///
 	@usableFromInline
 	let firstCycle: Int
 
+/// The T-states in one scanline.
+///
 	@usableFromInline
 	let cyclesPerLine: Int
 
-	/// From the first contended T-state to the end of the screen's last line.
+/// From the first contended T-state to the end of the screen's last line.
+///
 	@usableFromInline
 	let contendedSpan: Int
 
-	/// T-states of each line in which the ULA reads screen memory.
+/// T-states of each line in which the ULA reads screen memory.
+///
 	@usableFromInline
 	static let contendedCyclesPerLine = 128
 
+/// Initialize a new contention model.
+///
+/// - Parameters:
+///   - model: The Spectrum whose timings to use.
+///
 	public init(model: Model) {
 		firstCycle = model.firstContendedCycle
 		cyclesPerLine = model.cyclesPerLine
 		contendedSpan = 192 * model.cyclesPerLine
 	}
 
-	/// The delay for a contended access starting at frame T-state `cycle`.
+/// The delay for a contended access starting at frame T-state `cycle`.
+///
+/// - Parameters:
+///   - cycle: The frame T-state.
+///
+/// - Returns: The extra T-states, 0 to 6.
+///
 	@inlinable
 	public func delay(at cycle: Int) -> Int {
 		let sinceFirst = cycle &- firstCycle
@@ -97,21 +120,29 @@ public struct ZXContention: Sendable {
 		return phase < 6 ? 6 - phase : 0
 	}
 
-	/// The extra T-states in an I/O cycle starting at `cycle`.
-	///
-	/// An I/O cycle is 4 T-states. The ULA can delay it at two points: when
-	/// the port's high byte, on the address bus from the start, looks like a
-	/// contended memory address, and when the port is the ULA's own (A0 low),
-	/// whose read or write needs the ULA itself. The four combinations, in the
-	/// usual notation (C:n is n T-states after a possible delay, N:n is n
-	/// T-states without one):
-	///
-	/// | High byte contended | ULA port | Pattern           |
-	/// |---------------------|----------|-------------------|
-	/// | no                  | no       | N:4               |
-	/// | no                  | yes      | N:1, C:3          |
-	/// | yes                 | yes      | C:1, C:3          |
-	/// | yes                 | no       | C:1, C:1, C:1, C:1 |
+/// The extra T-states in an I/O cycle starting at `cycle`.
+///
+/// An I/O cycle is 4 T-states. The ULA can delay it at two points: when
+/// the port's high byte, on the address bus from the start, looks like a
+/// contended memory address, and when the port is the ULA's own (A0 low),
+/// whose read or write needs the ULA itself. The four combinations, in the
+/// usual notation (C:n is n T-states after a possible delay, N:n is n
+/// T-states without one):
+///
+/// | High byte contended | ULA port | Pattern           |
+/// |---------------------|----------|-------------------|
+/// | no                  | no       | N:4               |
+/// | no                  | yes      | N:1, C:3          |
+/// | yes                 | yes      | C:1, C:3          |
+/// | yes                 | no       | C:1, C:1, C:1, C:1 |
+///
+/// - Parameters:
+///   - port: The full 16-bit port address.
+///   - cycle: The frame T-state the I/O cycle starts on.
+///   - highByteContended: Whether the port's high byte is a contended address.
+///
+/// - Returns: The extra T-states in the whole cycle.
+///
 	@inlinable
 	public func ioWaitStates(port: UInt16, at cycle: Int, highByteContended: Bool) -> Int {
 		let isULAPort = port & 0x0001 == 0

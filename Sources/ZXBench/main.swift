@@ -2,9 +2,11 @@
 //  main.swift
 //  ZXBench
 //
+//  Created by Matt Cox on 06/12/2026.
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
-//  Measures how fast the emulator runs. Always build in release:
+
+// Measures how fast the emulator runs. Always build in release:
 //
 //      swift run -c release ZXBench
 //      swift run -c release ZXBench --repeat 5
@@ -17,17 +19,42 @@ import Foundation
 import ZXScenarios
 import ZXSwift
 
+/// What to run, from the command line.
+///
 struct Options {
+/// Runs per scenario. The fastest is reported.
+///
 	var repeats = 3
+
+/// Where to write each scenario's last frame, or `nil` not to.
+///
 	var dumpDirectory: URL?
+
+/// Whether to print each scenario's determinism hashes.
+///
 	var showFingerprints = false
+
+/// The one scenario to run, or `nil` for all of them.
+///
 	var onlyScenario: String?
 
-	/// Whether to run the scenario with this name.
+/// Whether to run the scenario with this name.
+///
+/// - Parameters:
+///   - name: The scenario's name.
+///
+/// - Returns: Whether to run it.
+///
 	func includes(_ name: String) -> Bool {
 		onlyScenario == nil || onlyScenario == name
 	}
 
+/// Initialize a new set of options from the command line. Prints usage and
+/// exits for anything it doesn't recognise.
+///
+/// - Parameters:
+///   - arguments: The arguments, the program's name first.
+///
 	init(arguments: [String]) {
 		var remaining = arguments.dropFirst()
 		while let argument = remaining.popFirst() {
@@ -54,8 +81,13 @@ struct Options {
 	}
 }
 
-/// Runs `body` several times and returns the fastest wall time in seconds,
-/// along with the last value it produced.
+/// A row of the results table, each column padded to its width.
+///
+/// - Parameters:
+///   - columns: The text of each column.
+///
+/// - Returns: The row.
+///
 func row(_ columns: [String]) -> String {
 	let widths = [12, 10, 10, 10, 11, 10]
 	return zip(columns, widths).map { column, width in
@@ -63,11 +95,18 @@ func row(_ columns: [String]) -> String {
 	}.joined(separator: " ")
 }
 
+/// A number to a fixed number of decimal places.
+///
+/// - Parameters:
+///   - value: The number.
+///   - places: The decimal places.
+///
+/// - Returns: The number as text.
+///
 func format(_ value: Double, _ places: Int = 2) -> String {
 	String(format: "%.\(places)f", value)
 }
 
-/// Writes a frame as a binary PPM, which Preview and most image tools open.
 let options = Options(arguments: CommandLine.arguments)
 
 #if DEBUG
@@ -78,6 +117,7 @@ print(row(["scenario", "emulated", "wall", "speed", "T-states/s", "frames"]))
 print(row(["--------", "--------", "----", "-----", "----------", "------"]))
 
 // The bare CPU, against the 3.5 MHz of a 48K Spectrum.
+//
 if options.includes("cpu-only") {
 	let cycles = 175_000_000 // 50 seconds of a 3.5 MHz Z80
 	let (seconds, executed) = fastest(of: options.repeats) {
@@ -95,6 +135,7 @@ if options.includes("cpu-only") {
 }
 
 // Whole machines, driven the way the apps drive them.
+//
 for scenario in Scenario.all where options.includes(scenario.name) {
 	let (seconds, result) = try fastest(of: options.repeats) {
 		try ScenarioRunner.run(scenario)

@@ -2,7 +2,8 @@
 //  ZXSpectrumRuntimeTests.swift
 //  ZXSwiftTests
 //
-//  Created by Codex on 2026-03-30.
+//  Created by Matt Cox on 31/03/2026.
+//  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
 import Foundation
@@ -14,9 +15,19 @@ import Compression
 #endif
 
 final class ZXSpectrumRuntimeTests: XCTestCase {
+// The addresses of the system variables the tests check.
+//
 	private enum SpectrumSystemVariable {
+/// PROG: where the BASIC program starts.
+///
 		static let prog: UInt16 = 0x5C53
+
+/// E_LINE: where the edit line starts.
+///
 		static let eLine: UInt16 = 0x5C59
+
+/// WORKSP: where workspace starts.
+///
 		static let worksp: UInt16 = 0x5C61
 	}
 
@@ -60,6 +71,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 		// LD A,(0x4000) is 13 cycles nominal. Stop so the next instruction's
 		// memory read lands inside the contention window, which starts at 14,335.
+		//
 		_ = try machine.step(cycleBudget: 14_326)
 
 		let result = try machine.step(cycleBudget: 1)
@@ -68,6 +80,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 
 	func testSpectrum16AddsContentionCyclesForScreenRAMAccesses() throws {
 		// The 16K's RAM is the same ULA-shared RAM as the 48K's first 16 KiB.
+		//
 		let provider = StaticROMProvider(roms: [
 			.spectrum16K: makeRepeatedLDANNROM(address: 0x4000)
 		])
@@ -84,6 +97,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		// LD A,(4000h) is fetch 4, operands 3+3, read 3. Starting at 14,326,
 		// the read starts at 14,336: one T-state into the contended window,
 		// so it waits 5.
+		//
 		let provider = StaticROMProvider(roms: [
 			.spectrum48K: makeRepeatedLDANNROM(address: 0x4000)
 		])
@@ -225,8 +239,10 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		let machine = try ZXSpectrum(model: .spectrum16K, romProvider: provider)
 
 		// Pixel row 0, byte 0. Set left-most pixel to ink.
+		//
 		machine.memory.write(0x4000, 0x80)
 		// Bright white ink (7) on black paper (0).
+		//
 		machine.memory.write(0x5800, 0x47)
 
 		_ = try machine.step(cycleBudget: Model.spectrum16K.cyclesPerFrame)
@@ -917,6 +933,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		])
 
 		// Prime first event (toggle from low -> high).
+		//
 		player.load(block.signal)
 		let initial = player.advance(cycles: 0)
 		XCTAssertTrue(initial.earHigh)
@@ -1341,6 +1358,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			)
 		)
 		// Simulate a caller in RAM/custom loader code.
+		//
 		machine.memory.write(value: UInt16(0x8003), to: 0x9000)
 
 		_ = try machine.step(cycleBudget: 64)
@@ -1443,6 +1461,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		// With traps off, playing stops before a block the traps could load,
 		// and restarts when the loader reads the port again. That block must
 		// then play in full, not be taken as already finished.
+		//
 		let provider = StaticROMProvider(roms: [
 			.spectrum48K: makeInAFeLoopROM()
 		])
@@ -1668,6 +1687,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		}
 		// Runs end on an instruction boundary, so the last one may overrun the
 		// second by part of an instruction; the overrun is carried as debt.
+		//
 		XCTAssertTrue((0..<24).contains(total16 - Model.spectrum16K.cpuClockHz), "\(total16)")
 		XCTAssertEqual(machine16.totalCycles, UInt64(total16))
 
@@ -1824,6 +1844,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		// contention (Phase 5): every access is now timed and contended where
 		// it happens. The tape still loads fully (all blocks consumed, 2
 		// fast-load hits).
+		//
 		assertTapeMilestones(
 			observations,
 			expected: [
@@ -1837,6 +1858,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 	func testTapeRegressionMatrixROMLoaderTAPMilestones() throws {
 		var rom = Data(repeating: 0x00, count: 16 * 1024)
 		// After fast-load trap returns to 0x0805, hold execution on a stable ROM loop.
+		//
 		rom[0x0805] = 0xC3 // JP 0x0805
 		rom[0x0806] = 0x05
 		rom[0x0807] = 0x08
@@ -1990,13 +2012,36 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		)
 	}
 
+// The machine and tape at one host frame of a load.
+//
 	private struct TapeMilestoneObservation: Equatable {
+/// A hash of the machine's state.
+///
 		let checkpointHash: String
+
+/// The blocks left on the tape.
+///
 		let remainingBlocks: Int
+
+/// Times the load trap had run.
+///
 		let fastLoadTrapHits: UInt64
+
+/// Times the save trap had run.
+///
 		let fastSaveTrapHits: UInt64
 	}
 
+// Runs host frames, observing the machine and tape at each of `hostFrames`.
+//
+// - Parameters:
+//   - machine: The machine.
+//   - hostFrames: The frames to observe at.
+//
+// - Returns: The observations, by frame.
+//
+// - Throws: An error if the machine fails to step.
+//
 	private func captureTapeMilestones(
 		machine: ZXSpectrum,
 		hostFrames: [Int]
@@ -2028,6 +2073,14 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return observations
 	}
 
+// Asserts each expected observation was made and matches.
+//
+// - Parameters:
+//   - observations: What was observed, by frame.
+//   - expected: What should have been, by frame.
+//   - file: The file to report failures in.
+//   - line: The line to report failures at.
+//
 	private func assertTapeMilestones(
 		_ observations: [Int: TapeMilestoneObservation],
 		expected: [Int: TapeMilestoneObservation],
@@ -2055,6 +2108,13 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		}
 	}
 
+// A hash of the machine's registers, memory and ports.
+//
+// - Parameters:
+//   - machine: The machine.
+//
+// - Returns: The hash as hex.
+//
 	private func checkpointHash(of machine: ZXSpectrum) -> String {
 		var hash: UInt64 = 0xCBF29CE484222325
 
@@ -2093,6 +2153,17 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return String(format: "%016llX", hash)
 	}
 
+// Runs a model from power-on for some host frames and records where it
+// ends up.
+//
+// - Parameters:
+//   - model: The model.
+//   - hostFrames: The host frames to run.
+//
+// - Returns: Where it ended up.
+//
+// - Throws: An error if the machine can't be made or fails to step.
+//
 	private func runDeterministicScenario(model: Model, hostFrames: Int) throws -> MachineCheckpoint {
 		let machine = try ZXSpectrum(model: model, romProvider: BundleROMProvider())
 		for _ in 0..<hostFrames {
@@ -2114,6 +2185,14 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		)
 	}
 
+// A ROM of nothing but `LD A,(address)`, to time contended reads.
+//
+// - Parameters:
+//   - address: The address each instruction reads.
+//   - romSize: The ROM's size.
+//
+// - Returns: The ROM.
+//
 	private func makeRepeatedLDANNROM(address: UInt16, romSize: Int = 16 * 1024) -> Data {
 		var rom = Data(repeating: 0x00, count: romSize)
 		let instruction: [UInt8] = [0x3A, UInt8(address & 0x00FF), UInt8((address >> 8) & 0x00FF)] // LD A,(nn)
@@ -2125,6 +2204,12 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return rom
 	}
 
+// The `baseline.tap` fixture.
+//
+// - Returns: The file's bytes.
+//
+// - Throws: An error if the file can't be read.
+//
 	private func loadBaselineTapFixtureData() throws -> Data {
 		let root = URL(fileURLWithPath: #filePath)
 			.deletingLastPathComponent() // Runtime
@@ -2135,6 +2220,14 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return try Data(contentsOf: url)
 	}
 
+// A ROM that jumps straight to `target`.
+//
+// - Parameters:
+//   - target: Where to jump.
+//   - romSize: The ROM's size.
+//
+// - Returns: The ROM.
+//
 	private func makeJumpROM(target: UInt16, romSize: Int) -> Data {
 		var rom = Data(repeating: 0x00, count: romSize)
 		rom[0] = 0xC3 // JP nn
@@ -2143,6 +2236,13 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return rom
 	}
 
+// A ROM that reads the ULA port in a loop, as a tape loader does.
+//
+// - Parameters:
+//   - romSize: The ROM's size.
+//
+// - Returns: The ROM.
+//
 	private func makeInAFeLoopROM(romSize: Int = 16 * 1024) -> Data {
 		var rom = Data(repeating: 0x00, count: romSize)
 		rom[0] = 0xDB // IN A,(n)
@@ -2153,9 +2253,17 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return rom
 	}
 
+// A ROM that sets the AY to play a tone on channel A, then loops.
+//
+// - Parameters:
+//   - romSize: The ROM's size.
+//
+// - Returns: The ROM.
+//
 	private func makeAYOutputLoopROM(romSize: Int = 16 * 1024) -> Data {
 		let program: [UInt8] = [
 			// Select register 8 (channel A amplitude), write max level.
+			//
 			0x01, 0xFD, 0xFF, // LD BC,0xFFFD
 			0x3E, 0x08,       // LD A,0x08
 			0xED, 0x79,       // OUT (C),A
@@ -2163,6 +2271,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			0x3E, 0x0F,       // LD A,0x0F
 			0xED, 0x79,       // OUT (C),A
 			// Set channel A tone period low/high.
+			//
 			0x01, 0xFD, 0xFF, // LD BC,0xFFFD
 			0x3E, 0x00,       // LD A,0x00
 			0xED, 0x79,       // OUT (C),A
@@ -2176,6 +2285,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			0x3E, 0x00,       // LD A,0x00
 			0xED, 0x79,       // OUT (C),A
 			// Mixer register: enable tone A/noise A, disable B/C paths.
+			//
 			0x01, 0xFD, 0xFF, // LD BC,0xFFFD
 			0x3E, 0x07,       // LD A,0x07
 			0xED, 0x79,       // OUT (C),A
@@ -2183,6 +2293,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			0x3E, 0x3E,       // LD A,0x3E
 			0xED, 0x79,       // OUT (C),A
 			// Infinite loop.
+			//
 			0xC3, 0x00, 0x00 // JP 0x0000
 		]
 		var rom = Data(repeating: 0x00, count: romSize)
@@ -2190,6 +2301,16 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return rom
 	}
 
+// The first 64 samples of each of some host frames.
+//
+// - Parameters:
+//   - machine: The machine.
+//   - hostFrames: The host frames to run.
+//
+// - Returns: The samples.
+//
+// - Throws: An error if the machine fails to step or a frame makes no sound.
+//
 	private func captureAudioWindow(machine: ZXSpectrum, hostFrames: Int) throws -> [Int16] {
 		var captured: [Int16] = []
 		captured.reserveCapacity(hostFrames * 64)
@@ -2201,30 +2322,56 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return captured
 	}
 
+// Puts a loop at 8000h that reads C000h, the 128K's paged slot.
+//
+// - Parameters:
+//   - machine: The machine.
+//
 	private func load128HighBankProbeLoop(machine: ZXSpectrum) {
 		// 0x8000: LD A,(0xC000)
+		//
 		machine.memory.write(0x8000, 0x3A)
 		machine.memory.write(0x8001, 0x00)
 		machine.memory.write(0x8002, 0xC0)
 		// 0x8003: JP 0x8000
+		//
 		machine.memory.write(0x8003, 0xC3)
 		machine.memory.write(0x8004, 0x00)
 		machine.memory.write(0x8005, 0x80)
 	}
 
+// Puts a loop at 8000h that reads an odd port with a high byte of C0h,
+// to time I/O contention.
+//
+// - Parameters:
+//   - machine: The machine.
+//
 	private func load128PortProbeLoop(machine: ZXSpectrum) {
 		// 0x8000: LD A,0xC0   ; force port high byte into 0xC0..0xFF range
+		//
 		machine.memory.write(0x8000, 0x3E)
 		machine.memory.write(0x8001, 0xC0)
 		// 0x8002: IN A,(0xFF) ; odd low byte isolates high-byte contention path
+		//
 		machine.memory.write(0x8002, 0xDB)
 		machine.memory.write(0x8003, 0xFF)
 		// 0x8004: JP 0x8000
+		//
 		machine.memory.write(0x8004, 0xC3)
 		machine.memory.write(0x8005, 0x00)
 		machine.memory.write(0x8006, 0x80)
 	}
 
+// The longest of some instructions, in T-states.
+//
+// - Parameters:
+//   - machine: The machine.
+//   - instructionCount: The instructions to run.
+//
+// - Returns: The longest, in T-states.
+//
+// - Throws: An error if the machine fails to step.
+//
 	private func maxInstructionCycles(machine: ZXSpectrum, instructionCount: Int) throws -> Int {
 		var maxCycles = 0
 		for _ in 0..<instructionCount {
@@ -2234,6 +2381,16 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return maxCycles
 	}
 
+// The T-states some instructions take together.
+//
+// - Parameters:
+//   - machine: The machine.
+//   - instructionCount: The instructions to run.
+//
+// - Returns: The total T-states.
+//
+// - Throws: An error if the machine fails to step.
+//
 	private func totalInstructionCycles(machine: ZXSpectrum, instructionCount: Int) throws -> Int {
 		var total = 0
 		for _ in 0..<instructionCount {
@@ -2242,12 +2399,30 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return total
 	}
 
+// Runs some host frames.
+//
+// - Parameters:
+//   - count: The host frames to run.
+//   - machine: The machine.
+//
+// - Throws: An error if the machine fails to step.
+//
 	private func stepHostFrames(_ count: Int, machine: ZXSpectrum) throws {
 		for _ in 0..<count {
 			_ = try machine.stepHostFrame60Hz()
 		}
 	}
 
+// Holds a key for some host frames, then releases it for some more.
+//
+// - Parameters:
+//   - key: The key.
+//   - holdFrames: Host frames to hold it.
+//   - releaseFrames: Host frames to run after releasing it.
+//   - machine: The machine.
+//
+// - Throws: An error if the machine fails to step.
+//
 	private func pressKey(_ key: ZXKey, holdFrames: Int, releaseFrames: Int, machine: ZXSpectrum) throws {
 		machine.keyDown(key)
 		try stepHostFrames(holdFrames, machine: machine)
@@ -2255,6 +2430,17 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		try stepHostFrames(releaseFrames, machine: machine)
 	}
 
+// Holds keys together for some host frames, then releases them for some
+// more.
+//
+// - Parameters:
+//   - keys: The keys.
+//   - holdFrames: Host frames to hold them.
+//   - releaseFrames: Host frames to run after releasing them.
+//   - machine: The machine.
+//
+// - Throws: An error if the machine fails to step.
+//
 	private func pressChord(_ keys: [ZXKey], holdFrames: Int, releaseFrames: Int, machine: ZXSpectrum) throws {
 		for key in keys {
 			machine.keyDown(key)
@@ -2266,6 +2452,13 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		try stepHostFrames(releaseFrames, machine: machine)
 	}
 
+// A hash of memory as the CPU sees it.
+//
+// - Parameters:
+//   - machine: The machine.
+//
+// - Returns: The hash.
+//
 	private func hashMemory(of machine: ZXSpectrum) -> UInt64 {
 		var hash: UInt64 = 0xCBF29CE484222325
 		for address in UInt16.min...UInt16.max {
@@ -2275,20 +2468,62 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return hash
 	}
 
+// Where a run ended up: the main registers, border and memory.
+//
 	private struct MachineCheckpoint: Equatable {
+/// T-states run.
+///
 		let totalCycles: UInt64
+
+/// PC.
+///
 		let programCounter: UInt16
+
+/// SP.
+///
 		let stackPointer: UInt16
+
+/// AF.
+///
 		let af: UInt16
+
+/// BC.
+///
 		let bc: UInt16
+
+/// DE.
+///
 		let de: UInt16
+
+/// HL.
+///
 		let hl: UInt16
+
+/// IX.
+///
 		let ix: UInt16
+
+/// IY.
+///
 		let iy: UInt16
+
+/// The border colour.
+///
 		let borderColor: UInt8
+
+/// A hash of memory.
+///
 		let memoryHash: UInt64
 	}
 
+// A TAP file block, with its length and a correct checksum.
+//
+// - Parameters:
+//   - flag: The flag byte.
+//   - payload: The payload.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTapBlock(flag: UInt8, payload: Data) -> Data {
 		var bytes = Data([flag])
 		bytes.append(payload)
@@ -2303,6 +2538,13 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return encoded
 	}
 
+// A TZX file: the version 1.20 header, then the blocks.
+//
+// - Parameters:
+//   - blocks: The blocks' bytes.
+//
+// - Returns: The file's bytes.
+//
 	private func makeTzxImage(blocks: [Data]) -> Data {
 		var data = Data([0x5A, 0x58, 0x54, 0x61, 0x70, 0x65, 0x21, 0x1A, 0x01, 0x14])
 		for block in blocks {
@@ -2311,6 +2553,15 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return data
 	}
 
+// A TZX standard-speed data block (10h), with a correct checksum.
+//
+// - Parameters:
+//   - flag: The flag byte.
+//   - payload: The payload.
+//   - pauseMilliseconds: The pause after the block.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxStandardSpeedBlock(flag: UInt8, payload: Data, pauseMilliseconds: UInt16) -> Data {
 		var blockPayload = Data([flag])
 		blockPayload.append(payload)
@@ -2326,6 +2577,21 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return encoded
 	}
 
+// A TZX turbo-speed data block (11h).
+//
+// - Parameters:
+//   - data: The flag, payload and checksum.
+//   - pilotPulseCycles: The length of each pilot pulse.
+//   - syncFirstPulseCycles: The length of the first sync pulse.
+//   - syncSecondPulseCycles: The length of the second sync pulse.
+//   - zeroBitPulseCycles: The length of a 0 bit's pulses.
+//   - oneBitPulseCycles: The length of a 1 bit's pulses.
+//   - pilotPulseCount: The number of pilot pulses.
+//   - usedBitsInLastByte: How many bits of the last byte are sent.
+//   - pauseMilliseconds: The pause after the block.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxTurboDataBlock(
 		data: Data,
 		pilotPulseCycles: UInt16,
@@ -2361,6 +2627,17 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return encoded
 	}
 
+// A TZX pure data block (14h).
+//
+// - Parameters:
+//   - data: The bytes.
+//   - zeroBitPulseCycles: The length of a 0 bit's pulses.
+//   - oneBitPulseCycles: The length of a 1 bit's pulses.
+//   - usedBitsInLastByte: How many bits of the last byte are sent.
+//   - pauseMilliseconds: The pause after the block.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxPureDataBlock(
 		data: Data,
 		zeroBitPulseCycles: UInt16,
@@ -2384,6 +2661,14 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return encoded
 	}
 
+// A TZX pure tone block (12h).
+//
+// - Parameters:
+//   - pulseCycles: The length of each pulse.
+//   - pulseCount: The number of pulses.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxPureToneBlock(pulseCycles: UInt16, pulseCount: UInt16) -> Data {
 		var encoded = Data([0x12])
 		encoded.append(UInt8(pulseCycles & 0xFF))
@@ -2393,6 +2678,16 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return encoded
 	}
 
+// A TZX direct recording block (15h).
+//
+// - Parameters:
+//   - sampleCycles: The T-states each sample lasts.
+//   - pauseMilliseconds: The pause after the block.
+//   - usedBitsInLastByte: How many bits of the last byte are samples.
+//   - samples: The samples, one bit each.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxDirectRecordingBlock(
 		sampleCycles: UInt16,
 		pauseMilliseconds: UInt16,
@@ -2413,6 +2708,17 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return encoded
 	}
 
+// A TZX CSW recording block (18h).
+//
+// - Parameters:
+//   - pauseMilliseconds: The pause after the block.
+//   - sampleRate: The samples per second.
+//   - compressionType: 1 for RLE, 2 for Z-RLE.
+//   - declaredPulseCount: The pulse count the block claims.
+//   - pulseData: The encoded pulses.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxCSWRecordingBlock(
 		pauseMilliseconds: UInt16,
 		sampleRate: UInt32,
@@ -2443,6 +2749,21 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return encoded
 	}
 
+// A TZX generalised data block (19h).
+//
+// - Parameters:
+//   - pauseMilliseconds: The pause after the block.
+//   - totalPilotSymbols: The pilot symbols the block claims.
+//   - maxPilotPulsesPerSymbol: The pulses stored for each pilot symbol.
+//   - pilotSymbols: The pilot symbol table.
+//   - pilotRLE: The pilot stream: symbols and how often each repeats.
+//   - totalDataSymbols: The data symbols the block claims.
+//   - maxDataPulsesPerSymbol: The pulses stored for each data symbol.
+//   - dataSymbols: The data symbol table.
+//   - dataStream: The data stream, packed bits.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxGeneralizedDataBlock(
 		pauseMilliseconds: UInt16,
 		totalPilotSymbols: UInt32,
@@ -2507,6 +2828,15 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 	}
 
 #if canImport(Compression)
+// Compresses data with zlib, for Z-RLE CSW blocks.
+//
+// - Parameters:
+//   - data: The data.
+//
+// - Returns: The compressed data.
+//
+// - Throws: An error if it can't be compressed.
+//
 	private func compressCSWZlibData(_ data: Data) throws -> Data {
 		guard !data.isEmpty else {
 			return Data()
@@ -2549,6 +2879,13 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 	}
 #endif
 
+// A TZX pause block (20h).
+//
+// - Parameters:
+//   - pauseMilliseconds: The pause.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxPauseBlock(pauseMilliseconds: UInt16) -> Data {
 		var encoded = Data([0x20])
 		encoded.append(UInt8(pauseMilliseconds & 0xFF))
@@ -2556,6 +2893,13 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return encoded
 	}
 
+// A TZX set signal level block (2Bh).
+//
+// - Parameters:
+//   - high: Whether the level is high.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxSetSignalLevelBlock(high: Bool) -> Data {
 		var encoded = Data([0x2B])
 		encoded.append(0x01)
@@ -2566,10 +2910,21 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return encoded
 	}
 
+// A TZX "stop the tape if in 48K mode" block (2Ah).
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxStopIf48KBlock() -> Data {
 		Data([0x2A, 0x00, 0x00, 0x00, 0x00])
 	}
 
+// A TZX jump block (23h).
+//
+// - Parameters:
+//   - relativeOffset: The jump, in blocks.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxJumpBlock(relativeOffset: Int16) -> Data {
 		let value = UInt16(bitPattern: relativeOffset)
 		var encoded = Data([0x23])
@@ -2578,6 +2933,13 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return encoded
 	}
 
+// A TZX loop start block (24h).
+//
+// - Parameters:
+//   - repetitions: The times to play the loop.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxLoopStartBlock(repetitions: UInt16) -> Data {
 		var encoded = Data([0x24])
 		encoded.append(UInt8(repetitions & 0xFF))
@@ -2585,10 +2947,21 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return encoded
 	}
 
+// A TZX loop end block (25h).
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxLoopEndBlock() -> Data {
 		Data([0x25])
 	}
 
+// A TZX call sequence block (26h).
+//
+// - Parameters:
+//   - offsets: The blocks to call, relative to this one.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxCallSequenceBlock(offsets: [Int16]) -> Data {
 		let count = UInt16(clamping: offsets.count)
 		var encoded = Data([0x26])
@@ -2602,10 +2975,21 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return encoded
 	}
 
+// A TZX return from sequence block (27h).
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxReturnBlock() -> Data {
 		Data([0x27])
 	}
 
+// A TZX select block (28h).
+//
+// - Parameters:
+//   - options: Each option's block, relative to this one, and its text.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxSelectBlock(options: [(relativeOffset: Int16, description: String)]) -> Data {
 		var payload = Data()
 		payload.append(UInt8(clamping: options.count))
@@ -2620,11 +3004,25 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		return makeRawTzxLengthPrefixedBlock(id: 0x28, payload: payload, lengthSize: 2)
 	}
 
+// A TZX emulation info block (34h), which the parser skips.
+//
+// - Returns: The block's bytes.
+//
 	private func makeTzxEmulationInfoBlock() -> Data {
 		// 8-byte fixed payload as defined by the TZX emulation-info block.
+		//
 		Data([0x34, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
 	}
 
+// A TZX block of the given ID whose payload follows a 2- or 4-byte length.
+//
+// - Parameters:
+//   - id: The block ID.
+//   - payload: The payload.
+//   - lengthSize: The length's size: 2 or 4 bytes.
+//
+// - Returns: The block's bytes.
+//
 	private func makeRawTzxLengthPrefixedBlock(id: UInt8, payload: Data, lengthSize: Int = 4) -> Data {
 		var encoded = Data([id])
 		switch lengthSize {
@@ -2644,17 +3042,40 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 	}
 }
 
-/// The registers the ROM's tape routines take, for setting up trap tests.
+// The registers the ROM's tape routines take, for setting up trap tests.
+//
 private struct TrapContext {
+/// PC: the routine, or the call to it.
+///
 	let programCounter: UInt16
+
+/// SP.
+///
 	let stackPointer: UInt16
+
+/// A: the flag byte.
+///
 	let expectedFlag: UInt8
+
+/// IX: where the bytes go.
+///
 	let destinationAddress: UInt16
+
+/// DE: how many bytes.
+///
 	let requestedLength: UInt16
+
+/// Carry: set to load, clear to verify.
+///
 	let carrySet: Bool
 }
 
 private extension Z80CPU {
+/// Sets the registers a tape routine takes.
+///
+/// - Parameters:
+///   - context: The registers.
+///
 	mutating func install(_ context: TrapContext) {
 		pc = context.programCounter
 		sp = context.stackPointer

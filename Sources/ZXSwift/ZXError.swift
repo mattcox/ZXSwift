@@ -3,14 +3,30 @@
 //  ZXSwift
 //
 //  Created by Matt Cox on 06/06/2024.
-//  Copyright © 2024 Matt Cox. All rights reserved.
+//  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
+/// What can go wrong running a Spectrum.
+///
 public enum ZXError: Error {
+/// Something failed.
+///
 	case failed
+
+/// There is no ROM for the model.
+///
 	case romNotFound(Model)
+
+/// The ROM is the wrong size for the model.
+///
 	case invalidROMSize(model: Model, expected: Int, actual: Int)
+
+/// A tape file couldn't be parsed.
+///
 	case invalidTapeImage(reason: String)
+
+/// A snapshot can't be restored into this machine.
+///
 	case invalidSnapshot(reason: String)
 }
 

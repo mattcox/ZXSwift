@@ -2,6 +2,7 @@
 //  GoldenScenarioTests.swift
 //  ZXSwiftTests
 //
+//  Created by Matt Cox on 06/12/2026.
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
@@ -21,10 +22,18 @@ import ZXSwift
 /// If a change is *meant* to alter behaviour (for example, more accurate
 /// contention timing), check the new behaviour is right first, then update
 /// the expected fingerprints from the failure message.
+///
 @Suite("Golden scenarios")
 struct GoldenScenarioTests {
+/// A scenario and the fingerprint it must produce.
+///
 	struct Golden: Sendable, CustomTestStringConvertible {
+/// The scenario to run.
+///
 		let scenario: Scenario
+
+/// The fingerprint it must produce.
+///
 		let expected: ScenarioFingerprint
 
 		var testDescription: String {
@@ -32,20 +41,21 @@ struct GoldenScenarioTests {
 		}
 	}
 
-	/// Re-baselined 2026-12-07 for Phase 5: the machine runs on the new
-	/// Z80Core, with every memory and I/O access contended at the T-state it
-	/// happens (Fuse-exact) and INT held for 32/36 T-states instead of
-	/// latched. The boot screens are unchanged (same video hashes); both BASIC
-	/// programs were checked running (frames dumped with `ZXBench
-	/// --dump-frames`).
-	///
-	/// basic-128k's audio re-baselined 2026-12-07 for Phase 6: the AY and
-	/// the mix use whole numbers. Every sample is within 1 of the old one.
-	/// Drawing the picture a row at a time left all four video hashes as
-	/// they were.
-	///
-	/// Kept short so the suite stays quick in debug builds; `ZXBench` runs
-	/// the longer versions.
+/// Re-baselined 2026-12-07 for Phase 5: the machine runs on the new
+/// Z80Core, with every memory and I/O access contended at the T-state it
+/// happens (Fuse-exact) and INT held for 32/36 T-states instead of
+/// latched. The boot screens are unchanged (same video hashes); both BASIC
+/// programs were checked running (frames dumped with `ZXBench
+/// --dump-frames`).
+///
+/// basic-128k's audio re-baselined 2026-12-07 for Phase 6: the AY and
+/// the mix use whole numbers. Every sample is within 1 of the old one.
+/// Drawing the picture a row at a time left all four video hashes as
+/// they were.
+///
+/// Kept short so the suite stays quick in debug builds; `ZXBench` runs
+/// the longer versions.
+///
 	static let goldens: [Golden] = [
 		Golden(
 			scenario: .boot48K,

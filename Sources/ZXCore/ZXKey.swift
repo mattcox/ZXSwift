@@ -2,63 +2,178 @@
 //  ZXKey.swift
 //  ZXCore
 //
-//  Copyright © 2024–2026 Matt Cox. All rights reserved.
+//  Created by Matt Cox on 07/12/2026.
+//  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
 /// A key on the Spectrum's 40-key keyboard, listed in matrix order: five keys
 /// to each half-row, eight half-rows.
+///
 public enum ZXKey: CaseIterable, Hashable, Sendable {
+/// CAPS SHIFT.
+///
 	case capsShift
+
+/// The Z key.
+///
 	case z
+
+/// The X key.
+///
 	case x
+
+/// The C key.
+///
 	case c
+
+/// The V key.
+///
 	case v
 
+/// The A key.
+///
 	case a
+
+/// The S key.
+///
 	case s
+
+/// The D key.
+///
 	case d
+
+/// The F key.
+///
 	case f
+
+/// The G key.
+///
 	case g
 
+/// The Q key.
+///
 	case q
+
+/// The W key.
+///
 	case w
+
+/// The E key.
+///
 	case e
+
+/// The R key.
+///
 	case r
+
+/// The T key.
+///
 	case t
 
+/// The 1 key.
+///
 	case num1
+
+/// The 2 key.
+///
 	case num2
+
+/// The 3 key.
+///
 	case num3
+
+/// The 4 key.
+///
 	case num4
+
+/// The 5 key.
+///
 	case num5
 
+/// The 0 key.
+///
 	case num0
+
+/// The 9 key.
+///
 	case num9
+
+/// The 8 key.
+///
 	case num8
+
+/// The 7 key.
+///
 	case num7
+
+/// The 6 key.
+///
 	case num6
 
+/// The P key.
+///
 	case p
+
+/// The O key.
+///
 	case o
+
+/// The I key.
+///
 	case i
+
+/// The U key.
+///
 	case u
+
+/// The Y key.
+///
 	case y
 
+/// ENTER.
+///
 	case enter
+
+/// The L key.
+///
 	case l
+
+/// The K key.
+///
 	case k
+
+/// The J key.
+///
 	case j
+
+/// The H key.
+///
 	case h
 
+/// SPACE, which is BREAK with CAPS SHIFT.
+///
 	case space
+
+/// SYMBOL SHIFT.
+///
 	case symbolShift
+
+/// The M key.
+///
 	case m
+
+/// The N key.
+///
 	case n
+
+/// The B key.
+///
 	case b
 
-	/// Where the key sits in the keyboard matrix: its half-row, selected by
-	/// a clear bit in the high byte of the port address, and its bit in the
-	/// byte read back.
+/// Where the key sits in the keyboard matrix: its half-row, selected by
+/// a clear bit in the high byte of the port address, and its bit in the
+/// byte read back.
+///
 	public var matrixAddress: (row: Int, bit: UInt8) {
 		switch self {
 			case .capsShift: return (0, 0)
@@ -114,6 +229,7 @@ public enum ZXKey: CaseIterable, Hashable, Sendable {
 
 #if !hasFeature(Embedded)
 // Codable isn't available in Embedded Swift; desktop builds save it in snapshots.
+//
 extension ZXKey: Codable {
 }
 #endif

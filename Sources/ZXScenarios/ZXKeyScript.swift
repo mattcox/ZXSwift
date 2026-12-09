@@ -2,6 +2,7 @@
 //  ZXKeyScript.swift
 //  ZXScenarios
 //
+//  Created by Matt Cox on 06/12/2026.
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
@@ -9,14 +10,19 @@ import EmulatorTesting
 import ZXSwift
 
 /// A key script for a Spectrum.
+///
 public typealias ZXKeyScript = KeyScript<ZXKey>
 
 extension KeyScript where Key == ZXKey {
-	/// Types plain text one character at a time.
-	///
-	/// This suits the 128K editor, where keywords are spelled out letter by
-	/// letter. For 48K BASIC, where keywords come from single key presses,
-	/// use ``press(_:)`` with the keyword's key instead.
+/// Types plain text one character at a time.
+///
+/// This suits the 128K editor, where keywords are spelled out letter by
+/// letter. For 48K BASIC, where keywords come from single key presses,
+/// use ``press(_:)`` with the keyword's key instead.
+///
+/// - Parameters:
+///   - text: The text. Characters with no key are skipped.
+///
 	public mutating func type(_ text: String) {
 		for character in text {
 			guard let keys = Self.keys(for: character) else {
@@ -26,7 +32,13 @@ extension KeyScript where Key == ZXKey {
 		}
 	}
 
-	/// The keys that produce a character in L (lower case) mode.
+/// The keys that produce a character in L (lower case) mode.
+///
+/// - Parameters:
+///   - character: The character.
+///
+/// - Returns: The keys to hold together, or `nil` if no keys type it.
+///
 	static func keys(for character: Character) -> [ZXKey]? {
 		switch character {
 			case "a": return [.a]

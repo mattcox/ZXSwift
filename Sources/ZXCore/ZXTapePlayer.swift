@@ -2,24 +2,50 @@
 //  ZXTapePlayer.swift
 //  ZXCore
 //
+//  Created by Matt Cox on 07/12/2026.
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
 /// The pulse lengths of a data block, in T-states.
+///
 public struct ZXTapeDataTimings: Equatable, Sendable {
+/// The length of each pilot pulse.
+///
 	public let pilotPulseCycles: Int
+
+/// The number of pilot pulses.
+///
 	public let pilotPulseCount: Int
+
+/// The length of the first sync pulse.
+///
 	public let syncFirstPulseCycles: Int
+
+/// The length of the second sync pulse.
+///
 	public let syncSecondPulseCycles: Int
+
+/// The length of each of a 0 bit's two pulses.
+///
 	public let zeroBitPulseCycles: Int
+
+/// The length of each of a 1 bit's two pulses.
+///
 	public let oneBitPulseCycles: Int
 
-	/// How many bits of the last byte are sent, 1 to 8, most significant
-	/// first.
+/// How many bits of the last byte are sent, 1 to 8, most significant
+/// first.
+///
 	public let usedBitsInLastByte: Int
 
-	/// The ROM's own timings: 2,168 T-state pilot pulses, then syncs of 667 and
-	/// 735, then two pulses a bit, of 855 for a 0 and 1,710 for a 1.
+/// The ROM's own timings: 2,168 T-state pilot pulses, then syncs of 667 and
+/// 735, then two pulses a bit, of 855 for a 0 and 1,710 for a 1.
+///
+/// - Parameters:
+///   - pilotPulseCount: The number of pilot pulses.
+///
+/// - Returns: The timings.
+///
 	public static func standard(pilotPulseCount: Int) -> Self {
 		Self(
 			pilotPulseCycles: 2_168,
@@ -32,6 +58,18 @@ public struct ZXTapeDataTimings: Equatable, Sendable {
 		)
 	}
 
+/// Initialize a new set of timings. Negative lengths count as 0.
+///
+/// - Parameters:
+///   - pilotPulseCycles: The length of each pilot pulse.
+///   - pilotPulseCount: The number of pilot pulses.
+///   - syncFirstPulseCycles: The length of the first sync pulse.
+///   - syncSecondPulseCycles: The length of the second sync pulse.
+///   - zeroBitPulseCycles: The length of each of a 0 bit's two pulses.
+///   - oneBitPulseCycles: The length of each of a 1 bit's two pulses.
+///   - usedBitsInLastByte: How many bits of the last byte are sent,
+///   clamped to 1 to 8.
+///
 	public init(
 		pilotPulseCycles: Int,
 		pilotPulseCount: Int,
@@ -55,18 +93,42 @@ public struct ZXTapeDataTimings: Equatable, Sendable {
 ///
 /// Raw values are numbers, not strings: string raw values cost ZXCore about
 /// 35 KB of object code in Embedded Swift.
+///
 public enum ZXTapeSignalAction: UInt8, Equatable, Sendable {
+/// Leaves the level as it is.
+///
 	case keep
+
+/// Flips the level.
+///
 	case toggle
+
+/// Sets the level low.
+///
 	case forceLow
+
+/// Sets the level high.
+///
 	case forceHigh
 }
 
 /// One step of an event sequence: an action on the level, then a wait.
+///
 public struct ZXTapeSignalEvent: Equatable, Sendable {
+/// What happens to the level as the step starts.
+///
 	public let action: ZXTapeSignalAction
+
+/// The T-states to wait afterwards, at least 1.
+///
 	public let cycles: Int
 
+/// Initialize a new step.
+///
+/// - Parameters:
+///   - action: What happens to the level as the step starts.
+///   - cycles: The T-states to wait afterwards. Less than 1 counts as 1.
+///
 	public init(action: ZXTapeSignalAction, cycles: Int) {
 		self.action = action
 		self.cycles = max(1, cycles)
@@ -78,46 +140,74 @@ public struct ZXTapeSignalEvent: Equatable, Sendable {
 ///
 /// The file formats (TAP, TZX) are parsed into this elsewhere. It holds
 /// plain arrays, so it works in Embedded Swift.
+///
 public struct ZXTapeSignal: Equatable, Sendable {
+/// What a block sends before its pause.
+///
 	public enum Body: Equatable, Sendable {
-		/// Nothing before the pause.
+/// Nothing before the pause.
+///
 		case silence
 
-		/// Pilot tone, two sync pulses, then the bytes, two pulses a bit.
+/// Pilot tone, two sync pulses, then the bytes, two pulses a bit.
+///
 		case data(bytes: [UInt8], timings: ZXTapeDataTimings)
 
-		/// `pulseCount` pulses of `pulseCycles` each.
+/// `pulseCount` pulses of `pulseCycles` each.
+///
 		case tone(pulseCycles: Int, pulseCount: Int)
 
-		/// Pulses of these lengths.
+/// Pulses of these lengths.
+///
 		case pulses([Int])
 
-		/// Level changes and waits, from TZX generalised data blocks.
+/// Level changes and waits, from TZX generalised data blocks.
+///
 		case events([ZXTapeSignalEvent])
 
-		/// The level sampled every `sampleCycles`, one bit a sample, most
-		/// significant first.
+/// The level sampled every `sampleCycles`, one bit a sample, most
+/// significant first.
+///
 		case directRecording(samples: [UInt8], usedBitsInLastByte: Int, sampleCycles: Int)
 	}
 
+/// What the block sends before its pause.
+///
 	public var body: Body
 
-	/// The silence after the block, with the line held low. None if 0.
+/// The silence after the block, with the line held low. None if 0.
+///
 	public var pauseCycles: Int
 
-	/// The level the line starts the block at, or `nil` to carry on from the
-	/// last block's.
+/// The level the line starts the block at, or `nil` to carry on from the
+/// last block's.
+///
 	public var initialEarHigh: Bool?
 
+/// Initialize a new signal.
+///
+/// - Parameters:
+///   - body: What the block sends before its pause.
+///   - pauseCycles: The silence after it. Negative counts as 0.
+///   - initialEarHigh: The level to start at, or `nil` to carry on from the
+///   last block's.
+///
 	public init(body: Body, pauseCycles: Int, initialEarHigh: Bool? = nil) {
 		self.body = body
 		self.pauseCycles = max(0, pauseCycles)
 		self.initialEarHigh = initialEarHigh
 	}
 
-	/// A standard-speed block as the ROM saves it: `bytes` is the flag byte,
-	/// the data and the checksum. Headers (flag below 128) get the long pilot
-	/// tone.
+/// A standard-speed block as the ROM saves it: `bytes` is the flag byte,
+/// the data and the checksum. Headers (flag below 128) get the long pilot
+/// tone.
+///
+/// - Parameters:
+///   - bytes: The flag byte, the data and the checksum.
+///   - pauseCycles: The silence after the block.
+///
+/// - Returns: The signal.
+///
 	public static func standard(bytes: [UInt8], pauseCycles: Int) -> Self {
 		let isHeader = (bytes.first ?? 0) < 0x80
 		let timings = ZXTapeDataTimings.standard(pilotPulseCount: isHeader ? 8_063 : 3_223)
@@ -131,49 +221,106 @@ public struct ZXTapeSignal: Equatable, Sendable {
 /// ``ZXMachine`` runs it as an event in its loop, so the level changes
 /// after the instruction that reaches each edge. When a block finishes, the
 /// host loads the next one.
+///
 public struct ZXTapePlayer: Equatable, Sendable {
+/// Where the player is in its block.
+///
 	public enum Phase: Equatable, Sendable {
+/// No block is loaded.
+///
 		case idle
+
+/// Sending a data block's pilot tone.
+///
 		case dataPilot(remainingPulses: Int)
+
+/// Sending a data block's first sync pulse.
+///
 		case dataSyncFirst
+
+/// Sending a data block's second sync pulse.
+///
 		case dataSyncSecond
+
+/// Sending one of a data block's bits, two pulses each.
+///
 		case dataBit(byteIndex: Int, bitIndexInByte: Int, pulseInBit: Int)
+
+/// Sending one of a direct recording's samples.
+///
 		case directSample(sampleIndex: Int, totalSamples: Int)
+
+/// Sending a tone.
+///
 		case tone(remainingPulses: Int)
+
+/// Sending one of a sequence of pulses.
+///
 		case pulseSequence(index: Int)
+
+/// Waiting out one step of an event sequence.
+///
 		case signalEvent(index: Int)
+
+/// In the pause after the block.
+///
 		case pause(remainingCycles: Int)
+
+/// The block has finished.
+///
 		case completed
 	}
 
+/// What ``advance(cycles:)`` did.
+///
 	public struct AdvanceResult: Equatable, Sendable {
-		/// The level of the line afterwards.
+/// The level of the line afterwards.
+///
 		public let earHigh: Bool
 
-		/// The T-states used: all of them, unless the block finished first.
+/// The T-states used: all of them, unless the block finished first.
+///
 		public let cyclesConsumed: Int
 
-		/// Whether the block has finished, pause included.
+/// Whether the block has finished, pause included.
+///
 		public let blockCompleted: Bool
 	}
 
-	/// The block being played, or `nil` for none.
+/// The block being played, or `nil` for none.
+///
 	public private(set) var signal: ZXTapeSignal?
 
+/// Where the player is in its block.
+///
 	public private(set) var phase: Phase = .idle
 
-	/// T-states left in the current pulse or wait.
+/// T-states left in the current pulse or wait.
+///
 	public private(set) var cyclesUntilTransition = 0
 
+/// Whether the EAR line is high.
+///
 	public private(set) var earHigh = false
 
-	/// Whether the current phase's starting level has been applied.
+/// Whether the current phase's starting level has been applied.
+///
 	public private(set) var phaseOutputPrepared = false
 
+/// Initialize a new player with no block loaded.
+///
 	public init() {
 	}
 
-	/// Puts back a player saved field by field.
+/// Puts back a player saved field by field.
+///
+/// - Parameters:
+///   - signal: The block being played.
+///   - phase: Where the player is in it.
+///   - cyclesUntilTransition: T-states left in the current pulse or wait.
+///   - earHigh: Whether the line is high.
+///   - phaseOutputPrepared: Whether the phase's starting level has been applied.
+///
 	public init(
 		signal: ZXTapeSignal?,
 		phase: Phase,
@@ -188,7 +335,11 @@ public struct ZXTapePlayer: Equatable, Sendable {
 		self.phaseOutputPrepared = phaseOutputPrepared
 	}
 
-	/// Starts `signal` from its beginning, or empties the player for `nil`.
+/// Starts `signal` from its beginning, or empties the player for `nil`.
+///
+/// - Parameters:
+///   - signal: The block, or `nil`.
+///
 	public mutating func load(_ signal: ZXTapeSignal?) {
 		self.signal = signal
 		if let initialEarHigh = signal?.initialEarHigh {
@@ -200,7 +351,13 @@ public struct ZXTapePlayer: Equatable, Sendable {
 		primeNextTransitionIfNeeded()
 	}
 
-	/// Plays `cycles` T-states of the block, stopping early if it finishes.
+/// Plays `cycles` T-states of the block, stopping early if it finishes.
+///
+/// - Parameters:
+///   - cycles: The T-states to play.
+///
+/// - Returns: What happened.
+///
 	public mutating func advance(cycles: Int) -> AdvanceResult {
 		var remainingCycles = max(0, cycles)
 		var consumedCycles = 0
@@ -244,8 +401,11 @@ public struct ZXTapePlayer: Equatable, Sendable {
 		}
 	}
 
-	/// The T-states until the line next changes or the block finishes, or
-	/// `nil` if nothing is playing or the block has already finished.
+/// The T-states until the line next changes or the block finishes, or
+/// `nil` if nothing is playing or the block has already finished.
+///
+/// - Returns: The T-states, or `nil`.
+///
 	public mutating func cyclesUntilNextTransition() -> Int? {
 		switch phase {
 			case .idle, .completed:
@@ -257,15 +417,16 @@ public struct ZXTapePlayer: Equatable, Sendable {
 		return cyclesUntilTransition > 0 ? cyclesUntilTransition : nil
 	}
 
-	/// Whether the block has finished.
+/// Whether the block has finished.
+///
 	public var isBlockCompleted: Bool {
 		phase == .completed
 	}
 }
 
-// MARK: - Phases
-
 extension ZXTapePlayer {
+// Sets the level a phase starts at, once, and works out how long it lasts.
+//
 	private mutating func prepareCurrentPhase() {
 		if !phaseOutputPrepared {
 			applyOutputLevelForCurrentPhase()
@@ -274,6 +435,9 @@ extension ZXTapePlayer {
 		primeNextTransitionIfNeeded()
 	}
 
+// Moves past phases that last no time until one does, or the block ends.
+// Gives up after 64, so a block of empty phases can't hang the player.
+//
 	private mutating func primeNextTransitionIfNeeded() {
 		var iterationGuard = 0
 		while cyclesUntilTransition <= 0 {
@@ -299,6 +463,13 @@ extension ZXTapePlayer {
 		}
 	}
 
+// How long a phase lasts, in T-states. 0 for one that lasts no time.
+//
+// - Parameters:
+//   - phase: The phase.
+//
+// - Returns: Its length in T-states.
+//
 	private func duration(of phase: Phase) -> Int {
 		guard let signal else {
 			return 0
@@ -332,6 +503,10 @@ extension ZXTapePlayer {
 		}
 	}
 
+// The phase the loaded block starts in.
+//
+// - Returns: The phase.
+//
 	private func initialPhase() -> Phase {
 		guard let signal else {
 			return .idle
@@ -375,6 +550,9 @@ extension ZXTapePlayer {
 		return phaseAfterBody()
 	}
 
+// Moves on to the next pulse, bit, sample or step, or to the pause once the
+// body is done.
+//
 	private mutating func advancePhaseAfterTransition() {
 		phaseOutputPrepared = false
 		guard let signal else {
@@ -410,6 +588,7 @@ extension ZXTapePlayer {
 
 			case (.dataBit(let byteIndex, let bitIndexInByte, let pulseInBit), .data(let bytes, let timings)):
 				// Each bit is two pulses of the same length.
+				//
 				if pulseInBit == 0 {
 					phase = .dataBit(byteIndex: byteIndex, bitIndexInByte: bitIndexInByte, pulseInBit: 1)
 					return
@@ -450,10 +629,15 @@ extension ZXTapePlayer {
 
 			default:
 				// A phase that doesn't match the block's kind: the block is over.
+				//
 				phase = phaseAfterBody()
 		}
 	}
 
+// The pause after the block, or the end if it has none.
+//
+// - Returns: The pause, or ``Phase/completed``.
+//
 	private func phaseAfterBody() -> Phase {
 		guard let signal, signal.pauseCycles > 0 else {
 			return .completed
@@ -461,6 +645,9 @@ extension ZXTapePlayer {
 		return .pause(remainingCycles: signal.pauseCycles)
 	}
 
+// Sets the level for phases that set it as they start: direct recording
+// samples, event steps and pauses.
+//
 	private mutating func applyOutputLevelForCurrentPhase() {
 		guard let signal else {
 			return
@@ -487,6 +674,7 @@ extension ZXTapePlayer {
 				}
 			case (.pause, _):
 				// A pause holds the line low for its whole length.
+				//
 				earHigh = false
 			default:
 				return
@@ -495,8 +683,9 @@ extension ZXTapePlayer {
 }
 
 extension ZXTapePlayer.Phase {
-	/// Whether the line flips at the end of this phase. Direct recordings,
-	/// event sequences and pauses set the level at the start instead.
+/// Whether the line flips at the end of this phase. Direct recordings,
+/// event sequences and pauses set the level at the start instead.
+///
 	var togglesEar: Bool {
 		switch self {
 			case .dataPilot, .dataSyncFirst, .dataSyncSecond, .dataBit, .tone, .pulseSequence:
@@ -510,6 +699,7 @@ extension ZXTapePlayer.Phase {
 #if !hasFeature(Embedded)
 // Codable isn't available in Embedded Swift, so only desktop builds can save
 // the tape in snapshots.
+//
 extension ZXTapeDataTimings: Codable {
 }
 

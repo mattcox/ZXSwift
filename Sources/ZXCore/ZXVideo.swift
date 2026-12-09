@@ -2,6 +2,7 @@
 //  ZXVideo.swift
 //  ZXCore
 //
+//  Created by Matt Cox on 07/12/2026.
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
@@ -18,37 +19,54 @@ import EmulatorKit
 /// The frame is indexed: each pixel is one of the 16 colours in
 /// ``ZXScreen/palette``, 0 to 7 at normal brightness and 8 to 15 bright.
 /// Nothing is allocated while the frame is drawn.
+///
 public struct ZXVideo: Sendable {
-	/// The picture. It is finished when the machine's frame ends, and the
-	/// next frame starts overwriting it from the top at row 0's scanline.
+/// The picture. It is finished when the machine's frame ends, and the
+/// next frame starts overwriting it from the top at row 0's scanline.
+///
 	public var frame: IndexedFrame
 
-	/// The row drawn next, or ``ZXScreen/height`` once every row has been.
+/// The row drawn next, or ``ZXScreen/height`` once every row has been.
+///
 	public var nextRow = 0
 
-	/// The frame T-state at which row 0 is drawn: the end of its scanline.
+/// The frame T-state at which row 0 is drawn: the end of its scanline.
+///
 	public let firstRowCycle: Int
 
-	/// The T-states between rows.
+/// The T-states between rows.
+///
 	public let cyclesPerRow: Int
 
+/// Initialize a new picture, blank, with row 0 next.
+///
+/// - Parameters:
+///   - model: The Spectrum whose timings to use.
+///
 	public init(model: Model) {
 		frame = IndexedFrame(width: ZXScreen.width, height: ZXScreen.height)
 		cyclesPerRow = model.cyclesPerLine
 		firstRowCycle = (model.firstScreenLine - ZXScreen.borderY + 1) * model.cyclesPerLine
 	}
 
-	/// The frame T-state at which `row` is drawn.
+/// The frame T-state at which `row` is drawn.
+///
+/// - Parameters:
+///   - row: The row, 0 at the top of the frame.
+///
+/// - Returns: The frame T-state.
+///
 	public func cycle(ofRow row: Int) -> Int {
 		firstRowCycle + row * cyclesPerRow
 	}
 
-	/// Draws ``nextRow`` and moves on to the one below.
-	///
-	/// - Parameters:
-	///   - screen: The 16 KiB RAM bank the ULA is showing.
-	///   - border: The border colour, 0 to 7.
-	///   - flashInverted: Whether FLASH cells currently show ink as paper.
+/// Draws ``nextRow`` and moves on to the one below.
+///
+/// - Parameters:
+///   - screen: The 16 KiB RAM bank the ULA is showing.
+///   - border: The border colour, 0 to 7.
+///   - flashInverted: Whether FLASH cells currently show ink as paper.
+///
 	public mutating func drawNextRow(screen: UnsafeBufferPointer<UInt8>, border: UInt8, flashInverted: Bool) {
 		let row = nextRow
 		nextRow += 1
@@ -74,6 +92,7 @@ public struct ZXVideo: Sendable {
 			// The bitmap's rows are interleaved: the address bits of y go
 			// third, row-in-character, then character row. The attributes
 			// follow the bitmap, one row of 32 per character row.
+			//
 			let bitmapRow = ((y & 0xC0) << 5) | ((y & 0x07) << 8) | ((y & 0x38) << 2)
 			let attributeRow = ZXScreen.bitmapByteCount + (y >> 3) * 32
 			var x = start + ZXScreen.borderX
@@ -100,8 +119,9 @@ public struct ZXVideo: Sendable {
 }
 
 extension Model {
-	/// The scanline that shows the bitmap's first row. The 64 lines above it
-	/// (63 on the 128K) are top border and vertical retrace.
+/// The scanline that shows the bitmap's first row. The 64 lines above it
+/// (63 on the 128K) are top border and vertical retrace.
+///
 	public var firstScreenLine: Int {
 		switch self {
 			case .spectrum16K, .spectrum48K:

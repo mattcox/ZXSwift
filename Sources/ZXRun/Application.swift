@@ -2,7 +2,8 @@
 //  Application.swift
 //  ZXRun
 //
-//  Created by Codex on 2026-03-30.
+//  Created by Matt Cox on 31/03/2026.
+//  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
 import ArgumentParser
@@ -10,6 +11,9 @@ import EmulatorKit
 import Foundation
 import ZXSwift
 
+/// Runs a Spectrum headless, for scripted, repeatable testing, or as an
+/// interactive prompt.
+///
 @main
 struct ZXRun: AsyncParsableCommand {
 	private static let autoLoadFallbackFramesAfterCommand = 600
@@ -18,87 +22,148 @@ struct ZXRun: AsyncParsableCommand {
 		abstract: "Runs the ZX Spectrum emulator headlessly for deterministic CLI testing."
 	)
 
+/// The model: 16k, 48k or 128k.
+///
 	@Option(name: .shortAndLong, help: "Model: 16k, 48k, or 128k")
 	var model: String = "48k"
 
+/// A ROM file to use in place of the bundled one.
+///
 	@Option(name: .shortAndLong, help: "Optional path to an explicit ROM file", transform: URL.init(fileURLWithPath:))
 	var rom: URL?
 
+/// A TAP or TZX file to insert before running.
+///
 	@Option(name: .long, help: "Optional path to a TAP or TZX tape file to insert before execution", transform: URL.init(fileURLWithPath:))
 	var tap: URL?
 
+/// The option TZX select blocks take, from 0. Defaults to the first.
+///
 	@Option(name: .long, help: "0-based option index for TZX Select (0x28) blocks")
 	var tzxSelectIndex: Int?
 
+/// Whether to type `LOAD ""` and ENTER once BASIC is ready.
+///
 	@ArgumentParser.Flag(name: .long, help: "Auto-type LOAD \"\" and ENTER during startup (requires --tap and frame-based execution)")
 	var autoLoadTape: Bool = false
 
+/// Whether to put the tape's blocks straight into memory, without loading.
+///
 	@ArgumentParser.Flag(name: .long, help: "Bypass keyboard entry and quick-load tape blocks directly into memory")
 	var quickLoadTape: Bool = false
 
+/// Whether to turn the tape traps off, so tapes play in real time.
+///
 	@ArgumentParser.Flag(name: .long, help: "Disable ROM fast tape load/save traps and use signal-level tape playback only")
 	var disableFastTapeTraps: Bool = false
 
+/// When the tape traps load and save: automatic, enabled or disabled.
+///
 	@Option(name: .long, help: "Fast tape trap policy: automatic, enabled, or disabled")
 	var fastTapeTraps: String?
 
+/// Where to jump after a quick-load, in hex (`0x`) or decimal.
+///
 	@Option(name: .long, help: "Optional address to jump to after --quick-load-tape (hex 0xNNNN or decimal)")
 	var quickLoadJump: String?
 
+/// Whether to jump to the tape's loader after a quick-load, worked out
+/// from where its code blocks load.
+///
 	@ArgumentParser.Flag(name: .long, help: "After quick-load, set PC to an inferred tape loader entry address")
 	var quickLoadStartLoader: Bool = false
 
+/// T-states to run for.
+///
 	@Option(name: .shortAndLong, help: "Run for an explicit number of cycles")
 	var cycles: Int?
 
+/// 60 Hz host frames to run for.
+///
 	@Option(name: .shortAndLong, help: "Run for an explicit number of 60Hz frame budgets")
 	var frames: Int?
 
+/// Where to write the last frame, as a PPM image.
+///
 	@Option(name: .long, help: "Optional output path for dumping the latest frame as a binary PPM image", transform: URL.init(fileURLWithPath:))
 	var dumpFrame: URL?
 
+/// Where to write the sound, as a 16-bit mono WAV file.
+///
 	@Option(name: .long, help: "Optional output path for dumping generated mono audio as a 16-bit PCM WAV file", transform: URL.init(fileURLWithPath:))
 	var dumpAudio: URL?
 
+/// Where to write the tape afterwards, as a TAP file.
+///
 	@Option(name: .long, help: "Optional output path for writing the resulting tape deck as a TAP file", transform: URL.init(fileURLWithPath:))
 	var saveTap: URL?
 
+/// A snapshot to start from.
+///
 	@Option(name: .long, help: "Optional path to load a machine snapshot before execution", transform: URL.init(fileURLWithPath:))
 	var loadSnapshot: URL?
 
+/// Where to write a snapshot afterwards.
+///
 	@Option(name: .long, help: "Optional output path for writing a machine snapshot after execution", transform: URL.init(fileURLWithPath:))
 	var saveSnapshot: URL?
 
+/// A JSON input movie to replay: key and joystick events by frame.
+///
 	@Option(name: .long, help: "Optional path to a JSON input movie for deterministic frame-indexed replay", transform: URL.init(fileURLWithPath:))
 	var inputMovie: URL?
 
+/// Where to write a JSON input movie of an interactive session.
+///
 	@Option(name: .long, help: "Optional output path for recording an interactive JSON input movie", transform: URL.init(fileURLWithPath:))
 	var recordInputMovie: URL?
 
+/// Keys to hold for the whole run.
+///
 	@Option(name: .long, parsing: .upToNextOption, help: "ZX keys to hold for the whole run (e.g. --hold-key a --hold-key enter)")
 	var holdKey: [String] = []
 
+/// Joystick directions and fire to hold for the whole run.
+///
 	@Option(name: .long, parsing: .upToNextOption, help: "Kempston joystick state bits to hold: up down left right fire")
 	var joystick: [String] = []
 
+/// Whether to print each instruction as it runs.
+///
 	@ArgumentParser.Flag(name: .shortAndLong, help: "Emit per-instruction trace output")
 	var trace: Bool = false
 
+/// Whether to print a hash of the machine's state at the end.
+///
 	@ArgumentParser.Flag(name: .long, help: "Print a deterministic hash of final machine state")
 	var checkpointHash: Bool = false
 
+/// The hash the machine's state should end with. The command fails if it
+/// doesn't.
+///
 	@Option(name: .long, help: "Expected final checkpoint hash; command fails if actual hash differs")
 	var expectHash: String?
 
+/// The hashes frames should have, as `<frame>:<hash>`. The command fails
+/// if one doesn't.
+///
 	@Option(name: .long, parsing: .upToNextOption, help: "Expected video hash at host frame: <frame>:<hash>. Can be repeated.")
 	var expectFrameHash: [String] = []
 
+/// Times to run, checking each run ends the same.
+///
 	@Option(name: [.customLong("repeat"), .long], help: "Run the same scenario multiple times and assert deterministic output")
 	var repeatCount: Int = 1
 
+/// Whether to start an interactive prompt.
+///
 	@ArgumentParser.Flag(name: .long, help: "Start an interactive emulator REPL")
 	var interactive: Bool = false
 
+/// Checks the options make sense together.
+///
+/// - Throws: `ValidationError` if they don't.
+///
 	mutating func validate() throws {
 		guard Model(argument: model) != nil else {
 			throw ValidationError("Unsupported model: \(model). Use 16k, 48k, or 128k.")
@@ -234,6 +299,11 @@ struct ZXRun: AsyncParsableCommand {
 		}
 	}
 
+/// Runs the machine as the options say.
+///
+/// - Throws: An error if a file can't be read or written, or a run doesn't
+/// match what was expected.
+///
 	mutating func run() async throws {
 		guard let selectedModel = Model(argument: model) else {
 			throw ValidationError("Unsupported model: \(model)")
@@ -315,6 +385,17 @@ struct ZXRun: AsyncParsableCommand {
 		print(String(format: "Model:%@  cycles:%d  PC:%04X", selectedModel.displayName, final.totalCycles, final.programCounter))
 	}
 
+// Runs the interactive prompt: reads commands to step, type, load and
+// save until told to quit.
+//
+// - Parameters:
+//   - selectedModel: The model to run.
+//   - romProvider: Where the ROM comes from.
+//   - loadSnapshotPath: A snapshot to start from, if any.
+//
+// - Throws: An error if the machine can't be made, or a file can't be read or
+// written.
+//
 	private func runInteractive(
 		selectedModel: Model,
 		romProvider: any ROMProvider,
@@ -602,24 +683,69 @@ struct ZXRun: AsyncParsableCommand {
 		}
 	}
 
+// What a scripted run ended with, to compare between repeats.
+//
 	private struct RunSummary {
+/// T-states run.
+///
 		let totalCycles: Int
+
+/// Where the CPU ended up.
+///
 		let programCounter: UInt16
+
+/// The hash of the machine's state, if asked for.
+///
 		let checkpointHash: String?
+
+/// The hashes of the frames checked, by frame.
+///
 		let observedFrameHashes: [Int: String]
 	}
 
+// An input movie as stored in JSON.
+//
 	private struct InputMovieFile: Codable {
+/// The format version. 1, or missing in old files.
+///
 		let version: Int?
+
+/// The events, in order.
+///
 		let events: [Event]
 
+/// One input event.
+///
 		struct Event: Codable {
+/// The host frame it happens on, from 1.
+///
 			let frame: Int
+
+/// What happens: keydown, keyup, chord, clear or joystick.
+///
 			let action: String
+
+/// The key, for keydown and keyup.
+///
 			let key: String?
+
+/// The keys, for a chord.
+///
 			let keys: [String]?
+
+/// The directions and fire held, for joystick.
+///
 			let joystick: [String]?
 
+/// Initialize a new event.
+///
+/// - Parameters:
+///   - frame: The host frame it happens on, from 1.
+///   - action: What happens.
+///   - key: The key, for keydown and keyup.
+///   - keys: The keys, for a chord.
+///   - joystick: The directions and fire held, for joystick.
+///
 			init(
 				frame: Int,
 				action: String,
@@ -636,15 +762,30 @@ struct ZXRun: AsyncParsableCommand {
 		}
 	}
 
+// An input movie ready to replay: the events for each frame.
+//
 	private struct InputMovieReplay {
+/// A movie with no events.
+///
 		static let empty = InputMovieReplay(eventsByFrame: [:])
 
 		private let eventsByFrame: [Int: [ZXInputEvent]]
 
+/// Initialize a new replay.
+///
+/// - Parameters:
+///   - eventsByFrame: The events for each host frame.
+///
 		init(eventsByFrame: [Int: [ZXInputEvent]]) {
 			self.eventsByFrame = eventsByFrame
 		}
 
+/// Queues a frame's events on the machine.
+///
+/// - Parameters:
+///   - frame: The host frame, from 1.
+///   - machine: The machine.
+///
 		func apply(frame: Int, to machine: ZXSpectrum) {
 			guard let events = eventsByFrame[frame] else {
 				return
@@ -655,10 +796,20 @@ struct ZXRun: AsyncParsableCommand {
 		}
 	}
 
+// Records an interactive session's input as an input movie.
+//
 	private struct InputMovieRecorder {
+/// Where the movie goes.
+///
 		let outputURL: URL
 		private(set) var events: [InputMovieFile.Event] = []
 
+/// Records one event.
+///
+/// - Parameters:
+///   - inputEvent: The event.
+///   - frame: The host frame it happened on. Before 1 counts as 1.
+///
 		mutating func record(_ inputEvent: ZXInputEvent, atFrame frame: Int) {
 			let clampedFrame = max(1, frame)
 			switch inputEvent {
@@ -691,6 +842,10 @@ struct ZXRun: AsyncParsableCommand {
 			}
 		}
 
+/// Writes the movie as JSON.
+///
+/// - Throws: An error if the file can't be written.
+///
 		func write() throws {
 			let movie = InputMovieFile(version: 1, events: events)
 			let encoder = JSONEncoder()
@@ -699,6 +854,13 @@ struct ZXRun: AsyncParsableCommand {
 			try data.write(to: outputURL, options: .atomic)
 		}
 
+// The movie's names for what a joystick state holds.
+//
+// - Parameters:
+//   - state: The joystick state.
+//
+// - Returns: Its names: up, down, left, right, fire.
+//
 		private static func canonicalJoystickTokens(from state: ZXKempstonJoystickState) -> [String] {
 			var tokens: [String] = []
 			if state.contains(.up) {
@@ -719,6 +881,13 @@ struct ZXRun: AsyncParsableCommand {
 			return tokens
 		}
 
+// The movie's name for a key.
+//
+// - Parameters:
+//   - key: The key.
+//
+// - Returns: Its name.
+//
 		private static func canonicalInputMovieKeyName(_ key: ZXKey) -> String {
 			switch key {
 				case .capsShift:
@@ -805,6 +974,23 @@ struct ZXRun: AsyncParsableCommand {
 		}
 	}
 
+// Runs the machine once as the options say, writing any files asked for,
+// and returns what it ended with.
+//
+// - Parameters:
+//   - selectedModel: The model to run.
+//   - romProvider: Where the ROM comes from.
+//   - computeHash: Whether to hash the machine's state at the end.
+//   - expectedFrameHashes: The hashes frames should have, by frame.
+//   - shouldDumpArtifacts: Whether to write the frame, sound and tape files asked for.
+//   - loadSnapshotPath: A snapshot to start from, if any.
+//   - saveSnapshotPath: Where to write a snapshot at the end, if anywhere.
+//
+// - Returns: What the run ended with.
+//
+// - Throws: An error if a file can't be read or written, or a frame's hash
+// doesn't match.
+//
 	private func runOnce(
 		selectedModel: Model,
 		romProvider: any ROMProvider,
@@ -977,6 +1163,19 @@ struct ZXRun: AsyncParsableCommand {
 		)
 	}
 
+// Makes the machine, then loads the snapshot, inserts the tape and holds
+// the keys the options give.
+//
+// - Parameters:
+//   - selectedModel: The model to run.
+//   - romProvider: Where the ROM comes from.
+//   - loadSnapshotPath: A snapshot to start from, if any.
+//
+// - Returns: The machine, ready to run.
+//
+// - Throws: An error if the machine can't be made, or the snapshot or tape can't
+// be loaded.
+//
 	private func prepareMachine(
 		selectedModel: Model,
 		romProvider: any ROMProvider,
@@ -1010,6 +1209,15 @@ struct ZXRun: AsyncParsableCommand {
 		return .optionIndex(tzxSelectIndex)
 	}
 
+// Writes a frame as a binary PPM image, which Preview and most image tools
+// open.
+//
+// - Parameters:
+//   - frame: The frame.
+//   - url: Where to write it.
+//
+// - Throws: An error if the file can't be written.
+//
 	private func writeFrame(_ frame: FrameBuffer<UInt32>, to url: URL) throws {
 		var data = Data()
 		data.append("P6\n\(frame.width) \(frame.height)\n255\n".data(using: .ascii)!)
@@ -1024,6 +1232,15 @@ struct ZXRun: AsyncParsableCommand {
 		try data.write(to: url, options: .atomic)
 	}
 
+// Writes samples as a 16-bit mono WAV file.
+//
+// - Parameters:
+//   - samples: The samples.
+//   - sampleRate: The samples per second.
+//   - url: Where to write it.
+//
+// - Throws: An error if the file can't be written.
+//
 	private func writeAudioWav(samples: [Int16], sampleRate: Int, to url: URL) throws {
 		let channelCount: UInt16 = 1
 		let bitsPerSample: UInt16 = 16
@@ -1054,11 +1271,23 @@ struct ZXRun: AsyncParsableCommand {
 		try data.write(to: url, options: .atomic)
 	}
 
+// Appends a little-endian 16-bit value.
+//
+// - Parameters:
+//   - value: The value.
+//   - data: The data to add to.
+//
 	private func appendLittleEndian(_ value: UInt16, to data: inout Data) {
 		data.append(UInt8(truncatingIfNeeded: value))
 		data.append(UInt8(truncatingIfNeeded: value >> 8))
 	}
 
+// Appends a little-endian 32-bit value.
+//
+// - Parameters:
+//   - value: The value.
+//   - data: The data to add to.
+//
 	private func appendLittleEndian(_ value: UInt32, to data: inout Data) {
 		data.append(UInt8(truncatingIfNeeded: value))
 		data.append(UInt8(truncatingIfNeeded: value >> 8))
@@ -1066,6 +1295,15 @@ struct ZXRun: AsyncParsableCommand {
 		data.append(UInt8(truncatingIfNeeded: value >> 24))
 	}
 
+// Reads a snapshot saved as a property list.
+//
+// - Parameters:
+//   - url: The file.
+//
+// - Returns: The snapshot.
+//
+// - Throws: An error if the file can't be read, or ValidationError` if it can't be decoded.
+//
 	private func readSnapshot(from url: URL) throws -> ZXSpectrum.Snapshot {
 		let data = try Data(contentsOf: url)
 		let decoder = PropertyListDecoder()
@@ -1077,6 +1315,15 @@ struct ZXRun: AsyncParsableCommand {
 		}
 	}
 
+// Writes a snapshot as a binary property list.
+//
+// - Parameters:
+//   - snapshot: The snapshot.
+//   - url: Where to write it.
+//
+// - Throws: `ValidationError` if it can't be encoded, or an error if the file
+// can't be written.
+//
 	private func writeSnapshot(_ snapshot: ZXSpectrum.Snapshot, to url: URL) throws {
 		let encoder = PropertyListEncoder()
 		encoder.outputFormat = .binary
@@ -1090,6 +1337,14 @@ struct ZXRun: AsyncParsableCommand {
 		try data.write(to: url, options: .atomic)
 	}
 
+// A hash of the machine's registers, memory and ports, to check runs end
+// the same.
+//
+// - Parameters:
+//   - machine: The machine.
+//
+// - Returns: The hash as hex.
+//
 	private func checkpointHashString(for machine: ZXSpectrum) -> String {
 		var hasher = FNV1a64()
 
@@ -1142,6 +1397,12 @@ struct ZXRun: AsyncParsableCommand {
 		return hasher.hexString
 	}
 
+// The tape trap policy the options ask for.
+//
+// - Returns: The policy.
+//
+// - Throws: `ValidationError` if `--fast-tape-traps` names no policy.
+//
 	private func resolvedFastTapeTrapPolicy() throws -> ZXFastTapeTrapPolicy {
 		if disableFastTapeTraps {
 			return .disabled
@@ -1151,9 +1412,19 @@ struct ZXRun: AsyncParsableCommand {
 		}
 		// Default CLI behavior prefers fidelity on mixed tapes while still
 		// allowing fast traps on fully ROM-compatible tape images.
+		//
 		return .automatic
 	}
 
+// Parses a tape trap policy's name.
+//
+// - Parameters:
+//   - argument: The name: automatic, enabled or disabled.
+//
+// - Returns: The policy.
+//
+// - Throws: `ValidationError` if the name isn't one.
+//
 	private func parseFastTapeTrapPolicy(_ argument: String) throws -> ZXFastTapeTrapPolicy {
 		switch argument.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
 			case "auto", "automatic":
@@ -1169,6 +1440,12 @@ struct ZXRun: AsyncParsableCommand {
 		}
 	}
 
+// Parses the expected frame hashes, by frame.
+//
+// - Returns: The hashes, by frame.
+//
+// - Throws: `ValidationError` if one is malformed.
+//
 	private func parseExpectedFrameHashMap() throws -> [Int: String] {
 		var parsed: [Int: String] = [:]
 		for token in expectFrameHash {
@@ -1210,6 +1487,13 @@ struct ZXRun: AsyncParsableCommand {
 		return parsed
 	}
 
+// Frame hashes as `<frame>:<hash>` pairs, in frame order, for messages.
+//
+// - Parameters:
+//   - observations: The hashes, by frame.
+//
+// - Returns: The text, or `<none>`.
+//
 	private func formatFrameHashObservations(_ observations: [Int: String]) -> String {
 		guard !observations.isEmpty else {
 			return "<none>"
@@ -1220,6 +1504,13 @@ struct ZXRun: AsyncParsableCommand {
 			.joined(separator: ",")
 	}
 
+// A hash of a frame's size and pixels.
+//
+// - Parameters:
+//   - frame: The frame.
+//
+// - Returns: The hash as hex.
+//
 	private func frameHashString(for frame: FrameBuffer<UInt32>) -> String {
 		var hasher = FNV1a64()
 		hasher.update(byte: UInt8(truncatingIfNeeded: frame.width))
@@ -1235,6 +1526,12 @@ struct ZXRun: AsyncParsableCommand {
 		return hasher.hexString
 	}
 
+// Reads the input movie the options give, or an empty one.
+//
+// - Returns: The replay.
+//
+// - Throws: An error if the file can't be read, or ValidationError` if it is malformed.
+//
 	private func loadInputMovieReplay() throws -> InputMovieReplay {
 		guard let inputMovie else {
 			return .empty
@@ -1253,6 +1550,16 @@ struct ZXRun: AsyncParsableCommand {
 		return try buildInputMovieReplay(movie, sourcePath: inputMovie.path())
 	}
 
+// Checks a movie's events and groups them by frame.
+//
+// - Parameters:
+//   - movie: The movie.
+//   - sourcePath: The movie's path, for errors.
+//
+// - Returns: The replay.
+//
+// - Throws: `ValidationError` if an event is invalid.
+//
 	private func buildInputMovieReplay(_ movie: InputMovieFile, sourcePath: String) throws -> InputMovieReplay {
 		var eventsByFrame: [Int: [ZXInputEvent]] = [:]
 
@@ -1269,6 +1576,17 @@ struct ZXRun: AsyncParsableCommand {
 		return InputMovieReplay(eventsByFrame: eventsByFrame)
 	}
 
+// Turns a movie event into the machine's input events.
+//
+// - Parameters:
+//   - event: The event.
+//   - index: The event's position in the movie, for errors.
+//   - sourcePath: The movie's path, for errors.
+//
+// - Returns: The input events.
+//
+// - Throws: `ValidationError` if the event is invalid.
+//
 	private func mapInputMovieEvent(
 		_ event: InputMovieFile.Event,
 		index: Int,
@@ -1304,6 +1622,17 @@ struct ZXRun: AsyncParsableCommand {
 		}
 	}
 
+// Parses a movie event's key.
+//
+// - Parameters:
+//   - rawValue: The key's name.
+//   - index: The event's position in the movie, for errors.
+//   - sourcePath: The movie's path, for errors.
+//
+// - Returns: The key.
+//
+// - Throws: `ValidationError` if it is missing or unknown.
+//
 	private func inputMovieKey(from rawValue: String?, index: Int, sourcePath: String) throws -> ZXKey {
 		guard let rawValue else {
 			throw ValidationError(
@@ -1318,6 +1647,17 @@ struct ZXRun: AsyncParsableCommand {
 		return key
 	}
 
+// Parses a movie event's chord of keys.
+//
+// - Parameters:
+//   - rawValues: The keys' names.
+//   - index: The event's position in the movie, for errors.
+//   - sourcePath: The movie's path, for errors.
+//
+// - Returns: The keys.
+//
+// - Throws: `ValidationError` if there are none, or one is unknown.
+//
 	private func inputMovieKeys(from rawValues: [String]?, index: Int, sourcePath: String) throws -> [ZXKey] {
 		guard let rawValues, !rawValues.isEmpty else {
 			throw ValidationError(
@@ -1337,6 +1677,17 @@ struct ZXRun: AsyncParsableCommand {
 		return keys
 	}
 
+// Parses a movie event's joystick state.
+//
+// - Parameters:
+//   - rawTokens: The names.
+//   - index: The event's position in the movie, for errors.
+//   - sourcePath: The movie's path, for errors.
+//
+// - Returns: The joystick state.
+//
+// - Throws: `ValidationError` if a name is unknown.
+//
 	private func parseInputMovieJoystick(
 		_ rawTokens: [String],
 		index: Int,
@@ -1354,6 +1705,13 @@ struct ZXRun: AsyncParsableCommand {
 		return state
 	}
 
+// Parses joystick names, ignoring any it doesn't know.
+//
+// - Parameters:
+//   - tokens: The names.
+//
+// - Returns: The joystick state.
+//
 	private func parseJoystickState(_ tokens: [String]) -> ZXKempstonJoystickState {
 		tokens.reduce(into: ZXKempstonJoystickState()) { state, token in
 			if let bit = parseJoystickToken(token) {
@@ -1362,6 +1720,13 @@ struct ZXRun: AsyncParsableCommand {
 		}
 	}
 
+// Parses one joystick name: up, down, left, right or fire.
+//
+// - Parameters:
+//   - token: The name.
+//
+// - Returns: The direction or fire, or `nil`.
+//
 	private func parseJoystickToken(_ token: String) -> ZXKempstonJoystickState? {
 		switch token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
 			case "up":
@@ -1379,6 +1744,21 @@ struct ZXRun: AsyncParsableCommand {
 		}
 	}
 
+// Runs one host frame of an interactive session, typing the auto-load
+// command and falling back to a quick-load if it is asked for.
+//
+// - Parameters:
+//   - machine: The machine.
+//   - frameCounter: The host frame count, advanced by one.
+//   - initialTapeBlocks: The blocks the tape started with.
+//   - autoLoadFallbackApplied: Whether the quick-load fallback has run.
+//   - autoLoadSequencer: Types the auto-load command.
+//   - loaderStartReached: Set once the fallback jumps to the loader.
+//
+// - Returns: What the step did.
+//
+// - Throws: An error if the machine or the fallback fails.
+//
 	private func stepInteractiveHostFrame(
 		_ machine: ZXSpectrum,
 		frameCounter: inout Int,
@@ -1402,6 +1782,16 @@ struct ZXRun: AsyncParsableCommand {
 		return result
 	}
 
+// Parses a whole number above 0, naming `label` if it isn't one.
+//
+// - Parameters:
+//   - token: The text.
+//   - label: What the number is, for errors.
+//
+// - Returns: The number.
+//
+// - Throws: `ValidationError` if it isn't a whole number above 0.
+//
 	private func parsePositiveInt(_ token: String, label: String) throws -> Int {
 		guard let value = Int(token), value > 0 else {
 			throw ValidationError("\(label) must be a positive integer.")
@@ -1409,6 +1799,17 @@ struct ZXRun: AsyncParsableCommand {
 		return value
 	}
 
+// The same, with a default for a missing number.
+//
+// - Parameters:
+//   - optionalToken: The text, if any.
+//   - defaultValue: The number to use without it.
+//   - label: What the number is, for errors.
+//
+// - Returns: The number.
+//
+// - Throws: `ValidationError` if it isn't a whole number above 0.
+//
 	private func parsePositiveInt(optionalToken: String?, defaultValue: Int, label: String) throws -> Int {
 		guard let token = optionalToken else {
 			return defaultValue
@@ -1416,6 +1817,11 @@ struct ZXRun: AsyncParsableCommand {
 		return try parsePositiveInt(token, label: label)
 	}
 
+// Prints the CPU's registers and interrupt state.
+//
+// - Parameters:
+//   - machine: The machine.
+//
 	private func printStatus(machine: ZXSpectrum) {
 		let r = machine.cpu
 		let iMode = r.interruptMode
@@ -1444,6 +1850,14 @@ struct ZXRun: AsyncParsableCommand {
 		)
 	}
 
+// Splits a prompt command into words. Quotes group words, and a backslash
+// escapes the next character.
+//
+// - Parameters:
+//   - line: The command.
+//
+// - Returns: The words.
+//
 	private func tokenizeCommand(_ line: String) -> [String] {
 		var tokens: [String] = []
 		var current = ""
@@ -1512,33 +1926,97 @@ struct ZXRun: AsyncParsableCommand {
 		"""
 	}
 
+// A standard tape header block's fields.
+//
 	private struct TAPHeader {
+/// 0 for a program, 1 and 2 for arrays, 3 for code.
+///
 		let type: UInt8
+
+/// The length of the data block that follows.
+///
 		let dataLength: UInt16
+
+/// A program's autostart line, or code's start address.
+///
 		let parameter1: UInt16
+
+/// A program's length without its variables.
+///
 		let parameter2: UInt16
 	}
 
+// What a quick-load put in memory.
+//
 	private struct QuickLoadReport {
+/// The data blocks loaded.
+///
 		let loadedDataBlocks: Int
+
+/// The code blocks among them.
+///
 		let loadedCodeBlocks: Int
+
+/// The BASIC programs among them.
+///
 		let loadedProgramBlocks: Int
+
+/// The last program's autostart line, if it has one.
+///
 		let lastAutostartLine: UInt16?
+
+/// Where each code block loaded.
+///
 		let loadedCodeStartAddresses: [UInt16]
 	}
 
+// The addresses of the system variables a quick-load sets.
+//
 	private enum SpectrumSystemVariable {
+/// VARS: where the BASIC variables start.
+///
 		static let vars: UInt16 = 0x5C4B
+
+/// PROG: where the BASIC program starts.
+///
 		static let prog: UInt16 = 0x5C53
+
+/// E_LINE: where the edit line starts.
+///
 		static let eLine: UInt16 = 0x5C59
+
+/// WORKSP: where workspace starts.
+///
 		static let worksp: UInt16 = 0x5C61
+
+/// STKBOT: the bottom of the calculator stack.
+///
 		static let stkbot: UInt16 = 0x5C63
+
+/// STKEND: the end of the calculator stack.
+///
 		static let stkend: UInt16 = 0x5C65
+
+/// NEWPPC: the line to jump to.
+///
 		static let newppc: UInt16 = 0x5C42
+
+/// NSPPC: the statement in that line to jump to.
+///
 		static let nsppc: UInt16 = 0x5C44
+
+/// PPC: the line running.
+///
 		static let ppc: UInt16 = 0x5C45
 	}
 
+// Quick-loads the tape and jumps, if the options ask for it.
+//
+// - Parameters:
+//   - machine: The machine.
+//
+// - Throws: `ValidationError` if there is no tape, or the jump address is invalid.
+//
 	private func applyQuickLoadIfRequested(machine: ZXSpectrum) throws {
 		guard quickLoadTape else {
 			return
@@ -1555,6 +2033,20 @@ struct ZXRun: AsyncParsableCommand {
 		_ = try applyQuickLoadStartAddressIfRequested(report: report, machine: machine, contextLabel: "Quick-load")
 	}
 
+// Jumps after a quick-load, to the address the options give or the
+// inferred loader. Returns whether it jumped.
+//
+// - Parameters:
+//   - report: What the quick-load put in memory.
+//   - machine: The machine.
+//   - contextLabel: What to call this in messages.
+//   - forceInferredLoaderStartWhenNoExplicitJump: Whether to jump to the inferred loader even if
+//   `--quick-load-start-loader` isn't given.
+//
+// - Returns: Whether it jumped.
+//
+// - Throws: `ValidationError` if `--quick-load-jump` isn't an address.
+//
 	private func applyQuickLoadStartAddressIfRequested(
 		report: QuickLoadReport,
 		machine: ZXSpectrum,
@@ -1582,6 +2074,14 @@ struct ZXRun: AsyncParsableCommand {
 		return true
 	}
 
+// Guesses where a tape's loader starts: its lowest code block in RAM
+// below `C000`, or else its lowest code block.
+//
+// - Parameters:
+//   - report: What the quick-load put in memory.
+//
+// - Returns: The address, or `nil` if no code was loaded.
+//
 	private func inferLoaderEntryAddress(from report: QuickLoadReport) -> UInt16? {
 		let ramStarts = report.loadedCodeStartAddresses.filter { $0 >= 0x4000 && $0 < 0xC000 }
 		if let lowestRAM = ramStarts.sorted().first {
@@ -1590,6 +2090,16 @@ struct ZXRun: AsyncParsableCommand {
 		return report.loadedCodeStartAddresses.sorted().first
 	}
 
+// Puts each header's data block where it would load, and sets the system
+// variables for a BASIC program, without running the loader.
+//
+// - Parameters:
+//   - machine: The machine.
+//
+// - Returns: What it put in memory.
+//
+// - Throws: `ValidationError` if there is no tape.
+//
 	private func quickLoadTapeIntoMachine(_ machine: ZXSpectrum) throws -> QuickLoadReport {
 		guard let tape = machine.makeTapeImage() else {
 			throw ValidationError("No tape image is inserted for quick-load.")
@@ -1652,6 +2162,7 @@ struct ZXRun: AsyncParsableCommand {
 
 				default:
 					// Array blocks are currently loaded as raw data at PROG.
+					//
 					let startAddress = sanitizeProgramStartAddress(readUInt16(from: machine, at: SpectrumSystemVariable.prog))
 					write(bytes: payload, to: startAddress, machine: machine)
 			}
@@ -1661,6 +2172,7 @@ struct ZXRun: AsyncParsableCommand {
 
 		if let line = lastAutostartLine {
 			// Encourage BASIC to continue at the program's autostart line.
+			//
 			writeUInt16(line, to: SpectrumSystemVariable.newppc, machine: machine)
 			machine.memory.write(SpectrumSystemVariable.nsppc, 0x00)
 			writeUInt16(line, to: SpectrumSystemVariable.ppc, machine: machine)
@@ -1675,6 +2187,13 @@ struct ZXRun: AsyncParsableCommand {
 		)
 	}
 
+// Reads a standard header block, or `nil` if the block isn't one.
+//
+// - Parameters:
+//   - block: The block.
+//
+// - Returns: The header, or `nil`.
+//
 	private func parseTapeHeader(_ block: ZXTapeBlock) -> TAPHeader? {
 		guard block.flag == 0x00 else {
 			return nil
@@ -1691,6 +2210,13 @@ struct ZXRun: AsyncParsableCommand {
 		return TAPHeader(type: type, dataLength: dataLength, parameter1: parameter1, parameter2: parameter2)
 	}
 
+// A BASIC program's start, or the usual `5CCB` if it is implausible.
+//
+// - Parameters:
+//   - value: The start from the header.
+//
+// - Returns: The start to use.
+//
 	private func sanitizeProgramStartAddress(_ value: UInt16) -> UInt16 {
 		if value < 0x5C00 || value > 0xFF00 {
 			return 0x5CCB
@@ -1698,6 +2224,13 @@ struct ZXRun: AsyncParsableCommand {
 		return value
 	}
 
+// Writes bytes into memory, wrapping at the top.
+//
+// - Parameters:
+//   - bytes: The bytes.
+//   - startAddress: Where the first goes.
+//   - machine: The machine.
+//
 	private func write(bytes: ArraySlice<UInt8>, to startAddress: UInt16, machine: ZXSpectrum) {
 		var address = startAddress
 		for byte in bytes {
@@ -1706,17 +2239,43 @@ struct ZXRun: AsyncParsableCommand {
 		}
 	}
 
+// Reads a little-endian word from memory.
+//
+// - Parameters:
+//   - machine: The machine.
+//   - address: The address of the low byte.
+//
+// - Returns: The word.
+//
 	private func readUInt16(from machine: ZXSpectrum, at address: UInt16) -> UInt16 {
 		let low = UInt16(machine.memory.read(address))
 		let high = UInt16(machine.memory.read(address &+ 1))
 		return low | (high << 8)
 	}
 
+// Writes a little-endian word to memory.
+//
+// - Parameters:
+//   - value: The word.
+//   - address: The address of the low byte.
+//   - machine: The machine.
+//
 	private func writeUInt16(_ value: UInt16, to address: UInt16, machine: ZXSpectrum) {
 		machine.memory.write(address, UInt8(truncatingIfNeeded: value))
 		machine.memory.write(address &+ 1, UInt8(truncatingIfNeeded: value >> 8))
 	}
 
+// Parses an address in hex (`0x`) or decimal, naming `label` if it isn't
+// one.
+//
+// - Parameters:
+//   - token: The text.
+//   - label: What the address is, for errors.
+//
+// - Returns: The address.
+//
+// - Throws: `ValidationError` if it isn't a 16-bit address.
+//
 	private func parseAddress(_ token: String, label: String) throws -> UInt16 {
 		let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
 		if trimmed.hasPrefix("0x") || trimmed.hasPrefix("0X") {
@@ -1733,10 +2292,31 @@ struct ZXRun: AsyncParsableCommand {
 		return UInt16(decimal)
 	}
 
+// Jumps the CPU to an address.
+//
+// - Parameters:
+//   - address: The address.
+//   - machine: The machine.
+//
 	private func setProgramCounter(_ address: UInt16, machine: ZXSpectrum) {
 		machine.cpu.pc = address
 	}
 
+// Quick-loads the tape if the auto-loaded `LOAD ""` hasn't taken a block
+// after a while, which a loader the emulator can't play causes. Returns
+// whether it jumped to the loader.
+//
+// - Parameters:
+//   - machine: The machine.
+//   - currentFrame: The host frame.
+//   - initialTapeBlocks: The blocks the tape started with.
+//   - autoLoadFallbackApplied: Whether the fallback has been considered, set once it is.
+//   - autoLoadCompletionFrame: The frame the command finished typing, if it has.
+//
+// - Returns: Whether it jumped to the loader.
+//
+// - Throws: `ValidationError` if the quick-load fails.
+//
 	private func applyAutoLoadQuickFallbackIfNeeded(
 		machine: ZXSpectrum,
 		currentFrame: Int,
@@ -1785,21 +2365,48 @@ struct ZXRun: AsyncParsableCommand {
 		return loaderStartReached
 	}
 
+// Types `LOAD ""` and ENTER once BASIC is ready, holding each key long
+// enough for the ROM to see it.
+//
 	private struct AutoLoadKeyboardSequencer {
+// A key, or keys, being held.
+//
 		private enum PendingTap {
+/// One key.
+///
 			case key(ZXKey)
+
+/// Keys held together, such as SYMBOL SHIFT and P for a quote.
+///
 			case chord([ZXKey])
 		}
 
+// What to type next.
+//
 		private enum Stage {
+/// LOAD: the J key.
+///
 			case loadToken
+
+/// A space.
+///
 			case space
+
+/// The opening quote.
+///
 			case firstQuote
+
+/// The closing quote.
+///
 			case secondQuote
+
+/// ENTER.
+///
 			case submit
 		}
 
-		/// The frame by which the 128K's start-up menu is on screen.
+// The frame by which the 128K's start-up menu is on screen.
+//
 		private static let menuReadyFrame = 150
 		private static let keyTapHoldFrames = 12
 		private static let keyTapReleaseFrames = 24
@@ -1808,12 +2415,21 @@ struct ZXRun: AsyncParsableCommand {
 		private static let submitHoldFrames = 24
 
 		private var startFrame: Int?
+
+/// The frame ENTER was released on, once the command is typed.
+///
 		private(set) var completionFrame: Int?
 		private var nextActionFrame: Int = 0
 		private var pendingTap: PendingTap?
 		private var releaseFrame: Int?
 		private var currentStage: Stage = .loadToken
 
+/// Presses or releases the next key, if it is time to.
+///
+/// - Parameters:
+///   - frame: The host frame.
+///   - machine: The machine.
+///
 		mutating func applyIfReady(frame: Int, machine: ZXSpectrum) {
 			guard completionFrame == nil else {
 				return
@@ -1826,6 +2442,7 @@ struct ZXRun: AsyncParsableCommand {
 				}
 				// The 128K looks ready well before its start-up menu is up,
 				// and a key pressed before then is lost.
+				//
 				if machine.model == .spectrum128k && frame < Self.menuReadyFrame {
 					return
 				}
@@ -1873,6 +2490,7 @@ struct ZXRun: AsyncParsableCommand {
 
 			// The 128K boots to its start-up menu with Tape Loader picked, so
 			// ENTER alone loads the tape.
+			//
 			if machine.model == .spectrum128k {
 				currentStage = .submit
 			}
@@ -1907,11 +2525,26 @@ struct ZXRun: AsyncParsableCommand {
 			}
 		}
 
+// The start of the edit line, to see what has been typed.
+//
+// - Parameters:
+//   - machine: The machine.
+//
+// - Returns: The first 8 bytes.
+//
 		private func currentEditLinePrefix(_ machine: ZXSpectrum) -> [UInt8] {
 			let base: UInt16 = 0x5CCB
 			return (0..<8).map { machine.memory.read(base &+ UInt16($0)) }
 		}
 
+// Presses a key or chord, to be released after `holdFrames`.
+//
+// - Parameters:
+//   - tap: The key or chord.
+//   - machine: The machine.
+//   - frame: The host frame.
+//   - holdFrames: How long to hold it.
+//
 		private mutating func startTap(_ tap: PendingTap, on machine: ZXSpectrum, at frame: Int, holdFrames: Int) {
 			machine.clearAllKeys()
 			switch tap {
@@ -1926,6 +2559,11 @@ struct ZXRun: AsyncParsableCommand {
 			releaseFrame = frame + holdFrames
 		}
 
+// Releases the key or chord being held.
+//
+// - Parameters:
+//   - machine: The machine.
+//
 		private mutating func releasePendingTap(on machine: ZXSpectrum) {
 			guard let pendingTap else {
 				return
@@ -1943,14 +2581,23 @@ struct ZXRun: AsyncParsableCommand {
 	}
 }
 
+// A 64-bit FNV-1a hash, for checkpoint and frame hashes.
+//
 private struct FNV1a64 {
 	private var hash: UInt64 = 0xCBF29CE484222325
 
+/// Adds a byte to the hash.
+///
+/// - Parameters:
+///   - byte: The byte.
+///
 	mutating func update(byte: UInt8) {
 		hash ^= UInt64(byte)
 		hash &*= 0x00000100000001B3
 	}
 
+/// The hash as 16 hex digits.
+///
 	var hexString: String {
 		String(format: "%016llX", hash)
 	}

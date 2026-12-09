@@ -2,6 +2,7 @@
 //  ZXBus.swift
 //  ZXCore
 //
+//  Created by Matt Cox on 07/12/2026.
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
@@ -14,41 +15,62 @@ import Z80Core
 ///
 /// Times are frame T-states, as the CPU counts them: the machine starts the
 /// CPU's count again at every frame.
+///
 public struct ZXBus: Z80Bus, Sendable {
+/// The ROM, the RAM and the paging.
+///
 	public var memory: ZXMemory
 
+/// When the ULA delays the CPU's accesses.
+///
 	public let contention: ZXContention
 
-	/// The keyboard: eight half-rows of five keys, selected by the high byte
-	/// of the ULA port's address.
+/// The keyboard: eight half-rows of five keys, selected by the high byte
+/// of the ULA port's address.
+///
 	public var keyboard = KeyMatrix(rowCount: 8, columnCount: 5)
 
-	/// What a Kempston interface reads on port `1F`: one bit per direction
-	/// and fire, set while held.
+/// What a Kempston interface reads on port `1F`: one bit per direction
+/// and fire, set while held.
+///
 	public var kempston = ZXKempstonJoystickState()
 
-	/// The border colour, 0–7.
+/// The border colour, 0–7.
+///
 	public package(set) var borderColor: UInt8 = 0
 
-	/// Bit 3 of the ULA port, which drives the tape output.
+/// Bit 3 of the ULA port, which drives the tape output.
+///
 	public package(set) var micHigh = false
 
-	/// The tape signal, read as bit 6 of the ULA port.
+/// The tape signal, read as bit 6 of the ULA port.
+///
 	public var earHigh = true
 
-	/// Reads of the ULA port since the machine's host last cleared it. A
-	/// burst of them is how a game's own tape loader shows itself.
+/// Reads of the ULA port since the machine's host last cleared it. A
+/// burst of them is how a game's own tape loader shows itself.
+///
 	public var ulaReadCount = 0
 
+/// The beeper and, on the 128K, the AY chip.
+///
 	public var sound: ZXSound
 
+/// Initialize a new bus with the ROM in place and everything else as at
+/// power-on.
+///
+/// - Parameters:
+///   - model: The Spectrum the bus belongs to.
+///   - rom: The ROM, ``Model/romSize`` bytes.
+///
 	public init(model: Model, rom: [UInt8]) {
 		memory = ZXMemory(model: model, rom: rom)
 		contention = ZXContention(model: model)
 		sound = ZXSound(model: model)
 	}
 
-	/// Puts the ports and memory back as at power-on, apart from the ROM.
+/// Puts the ports and memory back as at power-on, apart from the ROM.
+///
 	public mutating func reset() {
 		memory.reset()
 		keyboard.releaseAllKeys()
@@ -59,8 +81,6 @@ public struct ZXBus: Z80Bus, Sendable {
 		ulaReadCount = 0
 		sound.reset()
 	}
-
-	// MARK: - Memory
 
 	@inline(__always)
 	public mutating func read(_ address: UInt16, at cycle: Int) -> UInt8 {
@@ -77,18 +97,24 @@ public struct ZXBus: Z80Bus, Sendable {
 		memory.isContended(address) ? contention.delay(at: cycle) : 0
 	}
 
-	// MARK: - I/O
-
 	@inline(__always)
 	public mutating func ioWaitStates(_ port: UInt16, at cycle: Int) -> Int {
 		contention.ioWaitStates(port: port, at: cycle, highByteContended: memory.isContended(port))
 	}
 
-	/// Each device answers the port addresses it decodes. Nothing answering
-	/// reads as `FF`.
+/// Each device answers the port addresses it decodes. Nothing answering
+/// reads as `FF`.
+///
+/// - Parameters:
+///   - port: The full 16-bit port address.
+///   - cycle: The frame T-state the I/O cycle starts on.
+///
+/// - Returns: The byte read.
+///
 	public mutating func input(_ port: UInt16, at cycle: Int) -> UInt8 {
 		if port & 0x0001 == 0 {
 			// The ULA: keys in bits 0–4 (clear when held), the tape in bit 6.
+			//
 			ulaReadCount &+= 1
 			let keys = keyboard.read(selectingRows: UInt8(truncatingIfNeeded: port >> 8))
 			return 0xA0 | (earHigh ? 0x40 : 0) | keys
@@ -98,6 +124,7 @@ public struct ZXBus: Z80Bus, Sendable {
 		}
 		if port & 0xC002 == 0xC000, let value = sound.ay?.readSelectedRegister() {
 			// FFFD: the AY's selected register (128K only).
+			//
 			return value
 		}
 		return 0xFF
@@ -114,14 +141,17 @@ public struct ZXBus: Z80Bus, Sendable {
 		}
 		if port & 0x8002 == 0 {
 			// 7FFD: decoded from A15 and A1 low.
+			//
 			memory.writePagingRegister(value)
 		}
 		switch port & 0xC002 {
 			case 0xC000:
 				// FFFD: selects an AY register.
+				//
 				sound.ay?.selectRegister(value)
 			case 0x8000:
 				// BFFD: writes it.
+				//
 				sound.writeAYRegister(value, at: cycle)
 			default:
 				break

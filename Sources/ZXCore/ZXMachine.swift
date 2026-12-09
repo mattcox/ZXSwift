@@ -2,6 +2,7 @@
 //  ZXMachine.swift
 //  ZXCore
 //
+//  Created by Matt Cox on 07/12/2026.
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
@@ -28,68 +29,107 @@ import Z80Core
 ///
 /// Between events the loop does nothing but step the CPU: contention, paging,
 /// ports and sound all happen inside the bus, at the moment of each access.
+///
 public struct ZXMachine: Sendable {
+/// The Spectrum being emulated.
+///
 	public let model: Model
 
+/// The Z80.
+///
 	public var cpu: Z80CPU
 
+/// Everything the Z80 is wired to.
+///
 	public var bus: ZXBus
 
-	/// Frames completed since power-on.
+/// Frames completed since power-on.
+///
 	public var frameCount: UInt64 = 0
 
-	/// The picture, drawn a row at a time as the frame goes by.
+/// The picture, drawn a row at a time as the frame goes by.
+///
 	public var video: ZXVideo
 
-	/// Whether ``run(for:)`` stops at the ROM's tape routines, so the host can
-	/// load or save a block instantly instead.
+/// Whether ``run(for:)`` stops at the ROM's tape routines, so the host can
+/// load or save a block instantly instead.
+///
 	public var stopsAtTapeTraps = false
 
-	/// The tape player, which drives EAR.
+/// The tape player, which drives EAR.
+///
 	public private(set) var tape = ZXTapePlayer()
 
-	/// Whether the tape is moving. A stopped tape holds its level.
+/// Whether the tape is moving. A stopped tape holds its level.
+///
 	public private(set) var isTapePlaying = false
 
-	/// The frame T-state the tape has played up to.
+/// The frame T-state the tape has played up to.
+///
 	public private(set) var tapeCycle = 0
 
-	/// Whether the tape has finished its block. It stays there until the host
-	/// loads the next one or stops the tape.
+/// Whether the tape has finished its block. It stays there until the host
+/// loads the next one or stops the tape.
+///
 	public private(set) var isTapeBlockFinished = false
 
-	/// The frame T-state at which the tape next needs playing: its next edge,
-	/// or never.
+// The frame T-state at which the tape next needs playing: its next edge,
+// or never.
+//
 	private var tapeEventCycle = Int.max
 
-	/// What happens next in the frame, and when.
+/// What happens next in the frame.
+///
 	public private(set) var nextEvent = Event.interruptEnd
+
+/// The frame T-state at which ``nextEvent`` happens.
+///
 	public private(set) var nextEventCycle = 0
 
+/// Something that happens at a fixed point in every frame.
+///
 	public enum Event: UInt8, Sendable {
+/// The ULA stops asserting the interrupt.
+///
 		case interruptEnd
+
+/// A row of the picture is drawn.
+///
 		case scanline
+
+/// The frame ends and the next one starts with an interrupt.
+///
 		case frameEnd
 	}
 
-	/// What a run did.
+/// What a run did.
+///
 	public struct RunResult: Sendable, Equatable {
-		/// The T-states that passed.
+/// The T-states that passed.
+///
 		public var cycles: Int
 
-		/// Whether the run stopped early, before the instruction at a tape trap
-		/// (see ``ZXTapeTrap``).
+/// Whether the run stopped early, before the instruction at a tape trap
+/// (see ``ZXTapeTrap``).
+///
 		public var stoppedAtTapeTrap: Bool
 
-		/// Whether the run stopped early because the frame ended: ``video``'s
-		/// frame is finished.
+/// Whether the run stopped early because the frame ended: ``video``'s
+/// frame is finished.
+///
 		public var endedFrame: Bool
 
-		/// Whether the run stopped early because the tape finished a block.
+/// Whether the run stopped early because the tape finished a block.
+///
 		public var endedTapeBlock: Bool
 	}
 
-	/// A machine as at power-on, with `rom` (the model's ROM image) in place.
+/// A machine as at power-on, with `rom` (the model's ROM image) in place.
+///
+/// - Parameters:
+///   - model: The Spectrum to emulate.
+///   - rom: The ROM, ``Model/romSize`` bytes.
+///
 	public init(model: Model, rom: [UInt8]) {
 		self.model = model
 		cpu = Z80CPU()
@@ -98,9 +138,10 @@ public struct ZXMachine: Sendable {
 		startFrame()
 	}
 
-	/// What the reset button does: the CPU restarts at `0000`, memory is
-	/// cleared and the paging is reset. (Real RAM keeps its contents through a
-	/// reset; clearing it makes runs repeatable.)
+/// What the reset button does: the CPU restarts at `0000`, memory is
+/// cleared and the paging is reset. (Real RAM keeps its contents through a
+/// reset; clearing it makes runs repeatable.)
+///
 	public mutating func reset() {
 		cpu.reset()
 		cpu.cycles = 0
@@ -111,16 +152,21 @@ public struct ZXMachine: Sendable {
 		startFrame()
 	}
 
-	/// The T-state within the current frame.
+/// The T-state within the current frame.
+///
 	public var cycles: Int {
 		cpu.cycles
 	}
 
-	// MARK: - Running
-
-	/// Runs whole instructions until at least `count` T-states have passed.
-	/// Stops early at the end of the frame, when the tape finishes a block,
-	/// and before a tape trap if ``stopsAtTapeTraps`` is set.
+/// Runs whole instructions until at least `count` T-states have passed.
+/// Stops early at the end of the frame, when the tape finishes a block,
+/// and before a tape trap if ``stopsAtTapeTraps`` is set.
+///
+/// - Parameters:
+///   - count: The T-states to run for.
+///
+/// - Returns: What the run did.
+///
 	public mutating func run(for count: Int) -> RunResult {
 		var elapsed = 0
 		while elapsed < count {
@@ -148,8 +194,11 @@ public struct ZXMachine: Sendable {
 		return RunResult(cycles: elapsed, stoppedAtTapeTrap: false, endedFrame: false, endedTapeBlock: false)
 	}
 
-	/// Runs exactly one instruction (or accepts one interrupt), ignoring tape
-	/// traps, and returns the T-states it took.
+/// Runs exactly one instruction (or accepts one interrupt), ignoring tape
+/// traps, and returns the T-states it took.
+///
+/// - Returns: The T-states it took.
+///
 	@discardableResult
 	public mutating func step() -> Int {
 		let elapsed = cpu.step(&bus)
@@ -157,18 +206,31 @@ public struct ZXMachine: Sendable {
 		return elapsed
 	}
 
-	/// Lets `count` T-states pass without the CPU doing anything, for work the
-	/// host does in its place, such as a tape trap.
+/// Lets `count` T-states pass without the CPU doing anything, for work the
+/// host does in its place, such as a tape trap.
+///
+/// - Parameters:
+///   - count: The T-states to pass.
+///
 	public mutating func idle(for count: Int) {
 		cpu.cycles &+= count
 		handleDueEvents()
 	}
 
-	/// Whether the CPU is about to run one of the ROM's tape routines.
+/// Whether the CPU is about to run one of the ROM's tape routines.
+///
 	public var isAtTapeTrap: Bool {
 		ZXTapeTrap.isTrap(cpu.pc) && bus.memory.isBASICROMPaged
 	}
 
+// Steps the CPU up to `limit`, stopping early at a tape trap. Returns
+// whether it stopped at one.
+//
+// - Parameters:
+//   - limit: The frame T-state to stop at.
+//
+// - Returns: Whether it stopped at a trap.
+//
 	private mutating func runUntilTapeTrap(before limit: Int) -> Bool {
 		while cpu.cycles < limit {
 			if isAtTapeTrap {
@@ -179,9 +241,10 @@ public struct ZXMachine: Sendable {
 		return false
 	}
 
-	// MARK: - Frame events
-
-	/// Handles every event that is due, and returns whether the frame ended.
+// Handles every event that is due, and returns whether the frame ended.
+//
+// - Returns: Whether the frame ended.
+//
 	@discardableResult
 	private mutating func handleDueEvents() -> Bool {
 		if cpu.cycles >= tapeEventCycle {
@@ -205,8 +268,11 @@ public struct ZXMachine: Sendable {
 		return endedFrame
 	}
 
+// Draws the next row of the picture from screen memory as it is now.
+//
 	private mutating func drawRow() {
 		// FLASH swaps ink and paper every 16 frames.
+		//
 		let flashInverted = (frameCount >> 4) & 1 != 0
 		let border = bus.borderColor
 		bus.memory.pages.withBytes(ofPage: bus.memory.screenPage) { screen in
@@ -214,6 +280,9 @@ public struct ZXMachine: Sendable {
 		}
 	}
 
+// Makes the next row's scanline the next event, or the end of the frame once
+// every row is drawn.
+//
 	private mutating func scheduleNextRow() {
 		if video.nextRow < ZXScreen.height {
 			nextEvent = .scanline
@@ -225,6 +294,9 @@ public struct ZXMachine: Sendable {
 		}
 	}
 
+// Finishes the frame's sound, moves every frame T-state back a frame, and
+// starts the next frame.
+//
 	private mutating func endFrame() {
 		let length = model.cyclesPerFrame
 		bus.sound.catchUp(to: length)
@@ -239,24 +311,29 @@ public struct ZXMachine: Sendable {
 		startFrame()
 	}
 
+// Raises the frame interrupt, and schedules its end.
+//
 	private mutating func startFrame() {
 		cpu.interruptLine = true
 		nextEvent = .interruptEnd
 		nextEventCycle = model.interruptLength
 	}
 
-	// MARK: - Tape
-
-	/// Loads the tape's next block, or empties it for `nil`, and sets EAR to
-	/// the block's starting level. A playing tape carries on from where the
-	/// last block finished, so no time is lost between blocks.
+/// Loads the tape's next block, or empties it for `nil`, and sets EAR to
+/// the block's starting level. A playing tape carries on from where the
+/// last block finished, so no time is lost between blocks.
+///
+/// - Parameters:
+///   - signal: The block, or `nil`.
+///
 	public mutating func loadTapeBlock(_ signal: ZXTapeSignal?) {
 		tape.load(signal)
 		isTapeBlockFinished = false
 		playTape()
 	}
 
-	/// Starts the tape moving from now.
+/// Starts the tape moving from now.
+///
 	public mutating func startTape() {
 		guard !isTapePlaying else {
 			return
@@ -267,15 +344,17 @@ public struct ZXMachine: Sendable {
 		scheduleTape()
 	}
 
-	/// Stops the tape where it is.
+/// Stops the tape where it is.
+///
 	public mutating func stopTape() {
 		isTapePlaying = false
 		isTapeBlockFinished = false
 		tapeEventCycle = Int.max
 	}
 
-	/// Plays the tape up to now, sets EAR, and works out when it next needs
-	/// playing.
+// Plays the tape up to now, sets EAR, and works out when it next needs
+// playing.
+//
 	private mutating func playTape() {
 		let elapsed = isTapePlaying ? cpu.cycles - tapeCycle : 0
 		let result = tape.advance(cycles: elapsed)
@@ -293,17 +372,27 @@ public struct ZXMachine: Sendable {
 		}
 	}
 
+// Works out when the tape next needs playing: its next edge, or never.
+//
 	private mutating func scheduleTape() {
 		if let cycles = tape.cyclesUntilNextTransition() {
 			tapeEventCycle = tapeCycle + cycles
 		}
 		else {
 			// Finished (due now), or nothing to play.
+			//
 			tapeEventCycle = tape.isBlockCompleted ? tapeCycle : Int.max
 		}
 	}
 
-	/// Puts back the tape from a snapshot.
+/// Puts back the tape from a snapshot.
+///
+/// - Parameters:
+///   - player: The tape player.
+///   - playing: Whether the tape is moving.
+///   - cycle: The frame T-state it has played up to.
+///   - blockFinished: Whether it has finished its block.
+///
 	public mutating func restoreTape(_ player: ZXTapePlayer, playing: Bool, cycle: Int, blockFinished: Bool) {
 		tape = player
 		isTapePlaying = playing
@@ -317,7 +406,12 @@ public struct ZXMachine: Sendable {
 		}
 	}
 
-	/// Puts back the frame events from a snapshot.
+/// Puts back the frame events from a snapshot.
+///
+/// - Parameters:
+///   - event: The next frame event.
+///   - cycle: The frame T-state it happens at.
+///
 	public mutating func restoreEvents(next event: Event, at cycle: Int) {
 		nextEvent = event
 		nextEventCycle = cycle
@@ -326,21 +420,33 @@ public struct ZXMachine: Sendable {
 
 /// The ROM routines the tape traps replace, in the 48K BASIC ROM (ROM 1 on
 /// the 128K).
+///
 public enum ZXTapeTrap {
-	/// SA-BYTES: saves `DE` bytes from `IX` with flag byte `A`.
+/// SA-BYTES: saves `DE` bytes from `IX` with flag byte `A`.
+///
 	public static let saveBytes: UInt16 = 0x04C2
 
-	/// LD-BYTES: loads `DE` bytes to `IX`, expecting flag byte `A`, or
-	/// verifies them if carry is clear.
+/// LD-BYTES: loads `DE` bytes to `IX`, expecting flag byte `A`, or
+/// verifies them if carry is clear.
+///
 	public static let loadBytes: UInt16 = 0x0556
 
-	/// LD-BYTES past its set-up, where some loaders jump in.
+/// LD-BYTES past its set-up, where some loaders jump in.
+///
 	public static let loadBytesAfterSetup: UInt16 = 0x0562
 
-	/// The two `CALL LD-BYTES` in the ROM's LOAD command, trapped before the
-	/// call is made.
+/// The two `CALL LD-BYTES` in the ROM's LOAD command, trapped before the
+/// call is made.
+///
 	public static let loadBytesCallSites: (UInt16, UInt16) = (0x076E, 0x0802)
 
+/// Whether `address` is one of the tape traps.
+///
+/// - Parameters:
+///   - address: The address the CPU is about to run.
+///
+/// - Returns: Whether it is a trap.
+///
 	public static func isTrap(_ address: UInt16) -> Bool {
 		switch address {
 			case saveBytes, loadBytes, loadBytesAfterSetup, loadBytesCallSites.0, loadBytesCallSites.1:
@@ -350,10 +456,24 @@ public enum ZXTapeTrap {
 		}
 	}
 
+/// Whether `address` is one of the LOAD command's calls to LD-BYTES.
+///
+/// - Parameters:
+///   - address: The address the CPU is about to run.
+///
+/// - Returns: Whether it is a call site.
+///
 	public static func isLoadCallSite(_ address: UInt16) -> Bool {
 		address == loadBytesCallSites.0 || address == loadBytesCallSites.1
 	}
 
+/// Whether `address` is an entry point of LD-BYTES.
+///
+/// - Parameters:
+///   - address: The address the CPU is about to run.
+///
+/// - Returns: Whether it is an entry point.
+///
 	public static func isLoadEntry(_ address: UInt16) -> Bool {
 		address == loadBytes || address == loadBytesAfterSetup
 	}

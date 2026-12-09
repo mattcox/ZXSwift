@@ -2,7 +2,8 @@
 //  ZXCore+Desktop.swift
 //  ZXSwift
 //
-//  Copyright © 2024–2026 Matt Cox. All rights reserved.
+//  Created by Matt Cox on 07/12/2026.
+//  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
 import Foundation
@@ -11,8 +12,14 @@ import Foundation
 // The parts of ZXCore's types that need Foundation or the bundled ROMs, so
 // only desktop builds have them. ZXSwift re-exports ZXCore, so apps that
 // import ZXSwift see one API.
+//
 
 public extension Model {
+/// Initialize a new model from a command-line argument such as "48k".
+///
+/// - Parameters:
+///   - argument: The argument. Case and surrounding spaces don't matter.
+///
 	init?(argument: String) {
 		switch argument.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
 			case "16k", "16", "spectrum16k", "spectrum16":
@@ -26,7 +33,8 @@ public extension Model {
 		}
 	}
 
-	/// The name of the model's ROM in this package's resources.
+/// The name of the model's ROM in this package's resources.
+///
 	var romResourceName: String {
 		switch self {
 			case .spectrum16K:
@@ -40,6 +48,12 @@ public extension Model {
 }
 
 public extension ZXKey {
+/// Initialize a new key from a command-line argument such as "enter" or
+/// "a".
+///
+/// - Parameters:
+///   - argument: The argument. Case and surrounding spaces don't matter.
+///
 	init?(argument: String) {
 		switch argument.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
 			case "caps", "capsshift", "caps-shift", "shift":

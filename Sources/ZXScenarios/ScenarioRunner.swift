@@ -2,6 +2,7 @@
 //  ScenarioRunner.swift
 //  ZXScenarios
 //
+//  Created by Matt Cox on 06/12/2026.
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
@@ -11,16 +12,33 @@ import ZXSwift
 
 /// What a scenario left behind, reduced to hashes that can be compared
 /// between runs and between emulator versions.
+///
 public struct ScenarioResult: Sendable {
+/// The scenario that ran.
+///
 	public let scenario: Scenario
+
+/// Hashes of what it left behind.
+///
 	public let fingerprint: ScenarioFingerprint
 
-	/// The last video frame, for dumping or eyeballing.
+/// The last video frame, for dumping or eyeballing.
+///
 	public let lastFrame: FrameBuffer<UInt32>?
 }
 
 /// Runs scenarios on the current `ZXSpectrum` implementation.
+///
 public enum ScenarioRunner {
+/// Runs a scenario from power-on.
+///
+/// - Parameters:
+///   - scenario: The scenario.
+///
+/// - Returns: What it left behind.
+///
+/// - Throws: An error if the machine can't be created.
+///
 	public static func run(_ scenario: Scenario) throws -> ScenarioResult {
 		let machine = try ZXSpectrum(model: scenario.model)
 		let keysByFrame = scenario.keys.keysByFrame()
@@ -62,7 +80,13 @@ public enum ScenarioRunner {
 		)
 	}
 
-	/// Hashes everything observable about the machine through its public API.
+// Hashes everything observable about the machine through its public API.
+//
+// - Parameters:
+//   - machine: The machine.
+//
+// - Returns: The hash.
+//
 	private static func stateHash(of machine: ZXSpectrum) -> UInt64 {
 		var hash = FNV1a64()
 		let cpu = machine.cpu
@@ -88,5 +112,3 @@ public enum ScenarioRunner {
 		return hash.value
 	}
 }
-
-/// 64-bit FNV-1a: tiny, stable across platforms and Swift versions.

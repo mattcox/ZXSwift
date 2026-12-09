@@ -2,6 +2,7 @@
 //  ZXCoreTests.swift
 //  ZXCoreTests
 //
+//  Created by Matt Cox on 07/12/2026.
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
@@ -9,7 +10,14 @@ import Testing
 import Z80Core
 import ZXCore
 
-/// A ROM of `program` followed by NOPs.
+// A ROM of `program` followed by NOPs.
+//
+// - Parameters:
+//   - model: The model, for the ROM's size.
+//   - program: The bytes at 0000h.
+//
+// - Returns: The ROM.
+//
 private func rom(_ model: Model, _ program: [UInt8] = []) -> [UInt8] {
 	var bytes = [UInt8](repeating: 0, count: model.romSize)
 	bytes.replaceSubrange(0..<program.count, with: program)
@@ -93,12 +101,16 @@ struct ZXContentionTests {
 		let contention = ZXContention(model: .spectrum48K)
 		let start = 14_335
 		// N:4
+		//
 		#expect(contention.ioWaitStates(port: 0x00FF, at: start, highByteContended: false) == 0)
 		// N:1, C:3 at 14,336: 5
+		//
 		#expect(contention.ioWaitStates(port: 0x00FE, at: start, highByteContended: false) == 5)
 		// C:1 at 14,335 (6), C:3 at 14,342 (0)
+		//
 		#expect(contention.ioWaitStates(port: 0x40FE, at: start, highByteContended: true) == 6)
 		// C:1 x4: 6 → 14,342 (0) → 14,343 (6) → 14,350 (0): 12
+		//
 		#expect(contention.ioWaitStates(port: 0x40FF, at: start, highByteContended: true) == 12)
 	}
 }
@@ -160,6 +172,7 @@ struct ZXMachineTests {
 	func interruptWindow() {
 		// Ten NOPs (40 T-states), then EI; HALT. The IM 1 handler at 38h is
 		// EI; RET.
+		//
 		var image = rom(.spectrum48K, [UInt8](repeating: 0x00, count: 10) + [0xFB, 0x76])
 		image[0x38] = 0xFB
 		image[0x39] = 0xC9
@@ -168,10 +181,12 @@ struct ZXMachineTests {
 		machine.cpu.sp = 0x8000
 
 		// The power-on frame's INT has gone by the time EI runs, so it is missed.
+		//
 		_ = machine.run(for: 100)
 		#expect(machine.cpu.isHalted && !machine.cpu.interruptLine)
 
 		// The next frame's is taken, returning past the HALT.
+		//
 		#expect(machine.run(for: Model.spectrum48K.cyclesPerFrame).endedFrame)
 		#expect(machine.frameCount == 1)
 		_ = machine.run(for: 100)
@@ -187,6 +202,7 @@ struct ZXMachineTests {
 		machine.bus.output(0x00FE, 0x02, at: 0)
 
 		// Row 100 is drawn at the end of scanline 132, T-state 29,792.
+		//
 		_ = machine.run(for: 29_800)
 		#expect(machine.video.nextRow == 101)
 		machine.bus.output(0x00FE, 0x05, at: machine.cycles)
@@ -234,6 +250,7 @@ struct ZXMachineTests {
 	@Test("Runs stop before a tape trap when asked, in the BASIC ROM only")
 	func tapeTraps() {
 		// JP 0556h
+		//
 		var machine = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K, [0xC3, 0x56, 0x05]))
 		machine.stopsAtTapeTraps = true
 		let result = machine.run(for: 1_000)
@@ -248,7 +265,8 @@ struct ZXMachineTests {
 
 @Suite("Tape")
 struct ZXTapeTests {
-	/// Pilot 4 × 100, syncs 10 and 20, bits of 2 × 30 (0) or 2 × 60 (1).
+// Pilot 4 × 100, syncs 10 and 20, bits of 2 × 30 (0) or 2 × 60 (1).
+//
 	private static let quickTimings = ZXTapeDataTimings(
 		pilotPulseCycles: 100,
 		pilotPulseCount: 4,
@@ -293,6 +311,7 @@ struct ZXTapeTests {
 		#expect(!machine.bus.earHigh)
 
 		// NOPs: the first edge at T 100 shows after the instruction reaching it.
+		//
 		_ = machine.run(for: 100)
 		#expect(machine.bus.earHigh && machine.bus.input(0x7FFE, at: machine.cycles) & 0x40 != 0)
 
@@ -316,7 +335,14 @@ struct ZXTapeTests {
 
 @Suite("Tape files")
 struct ZXTapeFileTests {
-	/// A TAP block: little-endian length, flag, payload, checksum.
+// A TAP block: little-endian length, flag, payload, checksum.
+//
+// - Parameters:
+//   - flag: The flag byte.
+//   - payload: The payload.
+//
+// - Returns: The block's bytes.
+//
 	private func tapBlock(flag: UInt8, _ payload: [UInt8]) -> [UInt8] {
 		let checksum = payload.reduce(flag, ^)
 		let length = payload.count + 2
@@ -363,6 +389,7 @@ struct ZXTapeFileTests {
 	func compressedCSWNeedsInflate() throws {
 		let header: [UInt8] = Array("ZXTape!".utf8) + [0x1A, 1, 20]
 		// Pause 0, 44,100 Hz, Z-RLE, 2 pulses, then the "compressed" stream.
+		//
 		let csw: [UInt8] = [0x00, 0x00, 0x44, 0xAC, 0x00, 0x02, 0x02, 0x00, 0x00, 0x00, 0xEE]
 		let file = header + [0x18, UInt8(csw.count), 0x00, 0x00, 0x00] + csw
 
