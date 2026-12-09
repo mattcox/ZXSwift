@@ -57,7 +57,16 @@ extension ZXTapeImage {
 ///
 	static var inflateZlib: Inflate? {
 #if canImport(Compression)
-		{ compressed in
+		{ data in
+			// The platform's decoder takes the raw deflate stream: the zlib
+			// header goes, and the checksum after the stream is ignored.
+			//
+			var compressed = data[...]
+			if data.count >= 2 && data[0] & 0x0F == 8 && data[1] & 0x20 == 0
+				&& (UInt16(data[0]) << 8 | UInt16(data[1])) % 31 == 0
+			{
+				compressed = data.dropFirst(2)
+			}
 			let maximumCapacity = 64 * 1_024 * 1_024
 			var capacity = max(1_024, compressed.count * 4)
 			while capacity <= maximumCapacity {
@@ -74,7 +83,9 @@ extension ZXTapeImage {
 						)
 					}
 				}
-				if count > 0 {
+				// Filling the buffer may mean the data was cut short.
+				//
+				if count > 0 && count < capacity {
 					destination.removeSubrange(count...)
 					return destination
 				}

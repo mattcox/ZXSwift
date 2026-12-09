@@ -111,6 +111,12 @@ xcrun swift run ZXRun --model 48k --frames 2 --save-snapshot /tmp/zx.snap
 xcrun swift run ZXRun --model 48k --load-snapshot /tmp/zx.snap --frames 2 --repeat 2
 ```
 
+Load a `.sna`, `.z80` or `.szx` snapshot from another emulator (`--model` must match the snapshot's):
+
+```bash
+xcrun swift run ZXRun --model 128k --load-snapshot /path/to/game.z80 --interactive
+```
+
 Run in interactive REPL mode:
 
 ```bash

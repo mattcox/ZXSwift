@@ -424,6 +424,36 @@ public struct ZXMachine: Sendable {
 		}
 	}
 
+/// Moves the machine to `cycle` in the frame without running anything, for
+/// a snapshot taken partway through a frame. The interrupt and the next row
+/// of the picture are those due from then on; rows above keep what they
+/// showed.
+///
+/// - Parameters:
+///   - cycle: The frame T-state, below ``Model/cyclesPerFrame``.
+///
+	public mutating func move(toFrameCycle cycle: Int) {
+		precondition((0..<model.cyclesPerFrame).contains(cycle), "A frame T-state is below the frame's length")
+		let shift = cycle - cpu.cycles
+		cpu.cycles = cycle
+		bus.sound.nextSampleCycle += shift
+		bus.sound.ayCycle += shift
+		if isTapePlaying {
+			tapeCycle += shift
+			scheduleTape()
+		}
+		if cycle < model.interruptLength {
+			startFrame()
+			return
+		}
+		cpu.interruptLine = false
+		video.nextRow = 0
+		while video.nextRow < ZXScreen.height && video.cycle(ofRow: video.nextRow) < cycle {
+			video.nextRow += 1
+		}
+		scheduleNextRow()
+	}
+
 /// Puts back the frame events from a snapshot.
 ///
 /// - Parameters:

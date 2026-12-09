@@ -100,7 +100,7 @@ struct ZXRun: AsyncParsableCommand {
 
 /// A snapshot to start from.
 ///
-	@Option(name: .long, help: "Optional path to load a machine snapshot before execution", transform: URL.init(fileURLWithPath:))
+	@Option(name: .long, help: "Optional path to load a machine snapshot before execution: one of ours, or a .sna, .z80 or .szx file", transform: URL.init(fileURLWithPath:))
 	var loadSnapshot: URL?
 
 /// Where to write a snapshot afterwards.
@@ -661,8 +661,7 @@ struct ZXRun: AsyncParsableCommand {
 							throw ValidationError("Usage: loadsnapshot <path>")
 						}
 						let inputURL = URL(fileURLWithPath: tokens[1])
-						let snapshot = try readSnapshot(from: inputURL)
-						try machine.restore(snapshot: snapshot)
+						try loadSnapshot(from: inputURL, into: machine)
 						print("Loaded snapshot from \(inputURL.path()).")
 
 					case "hash":
@@ -1188,8 +1187,7 @@ struct ZXRun: AsyncParsableCommand {
 		)
 		machine.fastTapeTrapPolicy = try resolvedFastTapeTrapPolicy()
 		if let loadSnapshotPath {
-			let snapshot = try readSnapshot(from: loadSnapshotPath)
-			try machine.restore(snapshot: snapshot)
+			try loadSnapshot(from: loadSnapshotPath, into: machine)
 		}
 		if let tap {
 			let tapeData = try Data(contentsOf: tap)
@@ -1295,6 +1293,30 @@ struct ZXRun: AsyncParsableCommand {
 		data.append(UInt8(truncatingIfNeeded: value >> 24))
 	}
 
+// Loads a snapshot into the machine: a `.sna`, `.z80` or `.szx` file from
+// another emulator, or one of this emulator's own.
+//
+// - Parameters:
+//   - url: The snapshot file.
+//   - machine: The machine.
+//
+// - Throws: An error if the file can't be read, or is from another model.
+//
+	private func loadSnapshot(from url: URL, into machine: ZXSpectrum) throws {
+		switch url.pathExtension.lowercased() {
+			case "sna", "z80", "szx":
+				let snapshotFile = try ZXSnapshotFile(data: Data(contentsOf: url))
+				guard snapshotFile.model == machine.model else {
+					throw ValidationError(
+						"\(url.lastPathComponent) is a \(snapshotFile.model.displayName) snapshot: pass --model \(snapshotFile.model.displayName.lowercased())"
+					)
+				}
+				try machine.load(snapshotFile)
+			default:
+				try machine.restore(snapshot: readSnapshot(from: url))
+		}
+	}
+
 // Reads a snapshot saved as a property list.
 //
 // - Parameters:
@@ -1302,7 +1324,7 @@ struct ZXRun: AsyncParsableCommand {
 //
 // - Returns: The snapshot.
 //
-// - Throws: An error if the file can't be read, or ValidationError` if it can't be decoded.
+// - Throws: An error if the file can't be read, or `ValidationError` if it can't be decoded.
 //
 	private func readSnapshot(from url: URL) throws -> ZXSpectrum.Snapshot {
 		let data = try Data(contentsOf: url)

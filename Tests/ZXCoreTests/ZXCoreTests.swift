@@ -457,3 +457,199 @@ struct ZXTapeFileTests {
 		#expect(image.blocks[0].pulseSequence.count == 2)
 	}
 }
+
+@Suite("Snapshot files")
+struct ZXSnapshotFileTests {
+// A word as two bytes, low first.
+//
+// - Parameters:
+//   - value: The word.
+//
+// - Returns: The bytes.
+//
+	private func le(_ value: Int) -> [UInt8] {
+		[UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF)]
+	}
+
+// A `.z80` file's first header, with every register different.
+//
+// - Parameters:
+//   - pc: PC, or 0 for a version 2 or 3 file.
+//   - flags: Byte 12: R's top bit, the border and the compression flag.
+//
+// - Returns: The 30 bytes.
+//
+	private func z80Header(pc: Int, flags: UInt8) -> [UInt8] {
+		[0x12, 0x34] + le(0x5678) + le(0x9ABC) + le(pc) + le(0xFF00) + [0x3F, 0x05, flags]
+			+ le(0x1357) + le(0x2468) + le(0x369C) + le(0x48AD) + [0x5B, 0x6C]
+			+ le(0x5C3A) + le(0x7D8E) + [0x01, 0x00, 0x02]
+	}
+
+// An `.szx` file: the header for `machine`, then blocks.
+//
+// - Parameters:
+//   - machine: The machine ID: 1 for the 48K, 2 for the 128K.
+//   - blocks: Each block's ID and data.
+//
+// - Returns: The file.
+//
+	private func szx(machine: UInt8, _ blocks: [(String, [UInt8])]) -> [UInt8] {
+		var file = Array("ZXST".utf8) + [1, 4, machine, 0]
+		for (id, data) in blocks {
+			file += Array(id.utf8) + [UInt8](repeating: 0, count: 4 - id.utf8.count)
+			file += le(data.count) + le(data.count >> 16) + data
+		}
+		return file
+	}
+
+// An `.szx` Z80R block with every register different.
+//
+// - Parameters:
+//   - cycle: The frame T-state.
+//
+// - Returns: The block's data.
+//
+	private func szxRegisters(cycle: Int) -> [UInt8] {
+		[0x34, 0x12] + le(0x5678) + le(0x1357) + le(0x9ABC) + [0x6C, 0x5B] + le(0x2468) + le(0x369C) + le(0x48AD)
+			+ le(0x7D8E) + le(0x5C3A) + le(0xFF00) + le(0x6000) + [0x3F, 0x85, 0x01, 0x01, 0x01]
+			+ le(cycle) + le(cycle >> 16) + [0x00, 0x02] + le(0x4321)
+	}
+
+	@Test(".sna 48K: the registers from the header, and PC taken off the stack")
+	func sna48K() throws {
+		var file = [0x3F] + le(0x48AD) + le(0x369C) + le(0x2468) + le(0x5B6C)
+		file += le(0x9ABC) + le(0x1357) + le(0x5678) + le(0x5C3A) + le(0x7D8E)
+		file += [0x04, 0x85] + le(0x1234) + le(0x8000) + [0x01, 0x05]
+		file += [UInt8](repeating: 0, count: 3 * 16_384)
+		file[27 + 0x4000] = 0xCD
+		file[27 + 0x4001] = 0xAB
+
+		#expect(ZXSnapshotFile.format(of: file) == .sna)
+		let snapshot = try ZXSnapshotFile(bytes: file)
+
+		#expect(snapshot.model == .spectrum48K)
+		#expect(snapshot.cpu.pc == 0xABCD && snapshot.cpu.sp == 0x8002)
+		#expect(snapshot.cpu.af == 0x1234 && snapshot.cpu.bc == 0x5678 && snapshot.cpu.de == 0x1357 && snapshot.cpu.hl == 0x9ABC)
+		#expect(snapshot.cpu.afAlternate == 0x5B6C && snapshot.cpu.hlAlternate == 0x48AD)
+		#expect(snapshot.cpu.ix == 0x7D8E && snapshot.cpu.iy == 0x5C3A && snapshot.cpu.i == 0x3F && snapshot.cpu.r == 0x85)
+		#expect(snapshot.cpu.iff1 && snapshot.cpu.iff2 && snapshot.cpu.interruptMode == 1)
+		#expect(snapshot.borderColor == 5)
+		#expect(snapshot.cpu.cycles == 69_664, "Without a T-state, it starts just before the interrupt")
+	}
+
+	@Test(".z80 version 1: a compressed 48K, ended by the marker")
+	func z80Version1() throws {
+		// A lone ED is itself; ED ED n b is n copies of b.
+		//
+		var data: [UInt8] = [0xAA, 0xED, 0x00]
+		for _ in 0..<192 {
+			data += [0xED, 0xED, 0xFF, 0x00]
+		}
+		data += [0xED, 0xED, 0xBC, 0x00, 0x55, 0x00, 0xED, 0xED, 0x00]
+		let file = z80Header(pc: 0x8000, flags: 0x01 | 3 << 1 | 0x20) + data
+
+		let snapshot = try ZXSnapshotFile(bytes: file)
+
+		#expect(snapshot.format == .z80 && snapshot.model == .spectrum48K)
+		#expect(snapshot.cpu.af == 0x1234 && snapshot.cpu.bc == 0x5678 && snapshot.cpu.hl == 0x9ABC && snapshot.cpu.de == 0x1357)
+		#expect(snapshot.cpu.pc == 0x8000 && snapshot.cpu.sp == 0xFF00)
+		#expect(snapshot.cpu.r == 0x85, "Bit 7 of R is in the flags byte")
+		#expect(snapshot.cpu.afAlternate == 0x5B6C && snapshot.cpu.bcAlternate == 0x2468)
+		#expect(snapshot.cpu.iy == 0x5C3A && snapshot.cpu.ix == 0x7D8E)
+		#expect(snapshot.cpu.iff1 && !snapshot.cpu.iff2 && snapshot.cpu.interruptMode == 2)
+		#expect(snapshot.borderColor == 3)
+		#expect(Array(snapshot.ramPages[0].prefix(4)) == [0xAA, 0xED, 0x00, 0x00])
+		#expect(snapshot.ramPages[2][16_383] == 0x55)
+	}
+
+	@Test(".z80 version 3: a 128K's banks by page number, its ports, the AY and the T-state")
+	func z80Version3() throws {
+		var extra = le(0x6000) + [4, 0x13, 0, 0x04, 0x0E] + (0..<16).map { UInt8($0 * 3) }
+		extra += le(726) + [3]
+		extra += [UInt8](repeating: 0, count: 54 - extra.count)
+		var file = z80Header(pc: 0, flags: 0) + le(54) + extra
+
+		// Bank 0 stored as is, bank 7 compressed, and a ROM page skipped.
+		//
+		file += le(0xFFFF) + [3] + [UInt8](repeating: 0x11, count: 16_384)
+		file += le(4) + [0] + [1, 2, 3, 4]
+		file += le(65 * 4) + [10]
+		for _ in 0..<64 {
+			file += [0xED, 0xED, 0xFF, 0x77]
+		}
+		file += [0xED, 0xED, 0x40, 0x77]
+
+		let snapshot = try ZXSnapshotFile(bytes: file)
+
+		#expect(snapshot.model == .spectrum128k)
+		#expect(snapshot.cpu.pc == 0x6000)
+		#expect(snapshot.pagingRegister == 0x13)
+		#expect(snapshot.aySelectedRegister == 0x0E && snapshot.ayRegisters == (0..<16).map { UInt8($0 * 3) })
+		#expect(snapshot.cpu.cycles == 17_727 - 727, "The fourth quarter counts down to the first")
+		#expect(snapshot.ramPages[0].allSatisfy { $0 == 0x11 })
+		#expect(snapshot.ramPages[7].allSatisfy { $0 == 0x77 })
+		#expect(snapshot.ramPages[5].allSatisfy { $0 == 0 })
+	}
+
+	@Test(".z80 files from other hardware, or cut short, throw")
+	func z80Errors() {
+		let extra = le(0x6000) + [9] + [UInt8](repeating: 0, count: 51)
+		#expect(throws: ZXSnapshotFileError(reason: "The .z80 file is from hardware type 9, which isn't supported.")) {
+			try ZXSnapshotFile(bytes: z80Header(pc: 0, flags: 0) + le(54) + extra)
+		}
+		let page = le(0xFFFF) + [8, 0, 0]
+		#expect(throws: ZXSnapshotFileError(reason: "The .z80 file ends inside page 8.")) {
+			try ZXSnapshotFile(bytes: z80Header(pc: 0, flags: 0) + le(23) + le(0x6000) + [0] + [UInt8](repeating: 0, count: 20) + page)
+		}
+	}
+
+	@Test(".szx: registers, paging, the AY, and a compressed page through the host's inflate")
+	func szx128K() throws {
+		let file = szx(machine: 2, [
+			("CRTR", [UInt8](repeating: 0x41, count: 36)),
+			("Z80R", szxRegisters(cycle: 40_000)),
+			("SPCR", [0x06, 0x17, 0, 0, 0, 0, 0, 0]),
+			("AY", [0, 0x07] + (0..<16).map { UInt8($0) }),
+			("RAMP", le(1) + [3, 0xEE]),
+			("RAMP", le(0) + [5] + [UInt8](repeating: 0x55, count: 16_384))
+		])
+
+		#expect(throws: ZXSnapshotFileError(reason: "The .szx file's RAM is compressed with zlib, which this host doesn't provide.")) {
+			try ZXSnapshotFile(bytes: file)
+		}
+		let snapshot = try ZXSnapshotFile(bytes: file, inflate: { compressed in
+			compressed == [0xEE] ? [UInt8](repeating: 0x33, count: 16_384) : nil
+		})
+
+		#expect(snapshot.format == .szx && snapshot.model == .spectrum128k)
+		#expect(snapshot.cpu.af == 0x1234 && snapshot.cpu.de == 0x1357 && snapshot.cpu.afAlternate == 0x5B6C)
+		#expect(snapshot.cpu.ix == 0x7D8E && snapshot.cpu.iy == 0x5C3A && snapshot.cpu.pc == 0x6000)
+		#expect(snapshot.cpu.cycles == 40_000 && snapshot.cpu.isHalted && snapshot.cpu.wz == 0x4321)
+		#expect(snapshot.borderColor == 6 && snapshot.pagingRegister == 0x17)
+		#expect(snapshot.aySelectedRegister == 0x07 && snapshot.ayRegisters == (0..<16).map { UInt8($0) })
+		#expect(snapshot.ramPages[3].allSatisfy { $0 == 0x33 })
+		#expect(snapshot.ramPages[5].allSatisfy { $0 == 0x55 })
+	}
+
+	@Test("A snapshot taken mid-frame resumes the frame where it was")
+	func applyMidFrame() throws {
+		let file = szx(machine: 1, [
+			("Z80R", szxRegisters(cycle: 30_000)),
+			("SPCR", [0x02, 0, 0, 0, 0, 0, 0, 0]),
+			("RAMP", le(0) + [5] + [UInt8](repeating: 0xA5, count: 16_384))
+		])
+		var machine = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K))
+
+		try ZXSnapshotFile(bytes: file).apply(to: &machine)
+
+		#expect(machine.cycles == 30_000 && !machine.cpu.interruptLine)
+		#expect(machine.cpu.pc == 0x6000 && machine.bus.borderColor == 2)
+		#expect(machine.bus.memory.read(0x4000) == 0xA5 && machine.bus.memory.read(0x8000) == 0x00)
+		let row = machine.video.nextRow
+		#expect(machine.video.cycle(ofRow: row) >= 30_000 && machine.video.cycle(ofRow: row - 1) < 30_000)
+		#expect(machine.nextEvent == .scanline)
+
+		try ZXSnapshotFile(bytes: szx(machine: 1, [("Z80R", szxRegisters(cycle: 10))])).apply(to: &machine)
+		#expect(machine.cycles == 10 && machine.cpu.interruptLine, "The interrupt is still raised")
+	}
+}

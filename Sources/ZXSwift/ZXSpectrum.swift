@@ -254,6 +254,44 @@ public final class ZXSpectrum {
 		self.tzxSelectChoicePolicy = tzxSelectChoicePolicy
 	}
 
+/// Initialize a new Spectrum from a `.sna`, `.z80` or `.szx` snapshot file,
+/// of the model the snapshot was taken on, with no tape.
+///
+/// - Parameters:
+///   - snapshotFile: The snapshot.
+///   - romProvider: Where the ROM comes from.
+///   - tzxSelectChoicePolicy: Which option TZX select blocks take.
+///
+/// - Throws: ``ZXError`` if the ROM can't be found or is the wrong size.
+///
+	public convenience init(
+		snapshotFile: ZXSnapshotFile,
+		romProvider: any ROMProvider = BundleROMProvider(),
+		tzxSelectChoicePolicy: ZXTapeImage.TZXSelectChoicePolicy = .firstOption
+	) throws {
+		try self.init(model: snapshotFile.model, romProvider: romProvider, tzxSelectChoicePolicy: tzxSelectChoicePolicy)
+		try load(snapshotFile)
+	}
+
+/// Loads a `.sna`, `.z80` or `.szx` snapshot file. The machine is reset
+/// first, which ejects the tape.
+///
+/// - Parameters:
+///   - snapshotFile: The snapshot.
+///
+/// - Throws: ``ZXError/invalidSnapshot(reason:)`` if the snapshot is from a
+///   different model.
+///
+	public func load(_ snapshotFile: ZXSnapshotFile) throws {
+		guard snapshotFile.model == model else {
+			throw ZXError.invalidSnapshot(
+				reason: "The snapshot is from a \(snapshotFile.model.displayName) Spectrum; this machine is a \(model.displayName)."
+			)
+		}
+		reset()
+		snapshotFile.apply(to: &machine)
+	}
+
 /// The Z80's registers and interrupt state.
 ///
 	public var cpu: Z80CPU {

@@ -105,3 +105,22 @@ public extension ZXKey {
 		}
 	}
 }
+
+public extension ZXSnapshotFile {
+/// Reads a `.sna`, `.z80` or `.szx` snapshot file, working out its format
+/// from its contents.
+///
+/// - Parameters:
+///   - data: The whole file.
+///
+/// - Throws: ``ZXError/invalidSnapshot(reason:)`` if it can't be read.
+///
+	init(data: Data) throws {
+		do {
+			try self.init(bytes: [UInt8](data), inflate: ZXTapeImage.inflateZlib)
+		}
+		catch {
+			throw ZXError.invalidSnapshot(reason: error.reason)
+		}
+	}
+}

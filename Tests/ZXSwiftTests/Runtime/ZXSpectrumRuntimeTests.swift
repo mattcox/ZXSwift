@@ -1965,6 +1965,35 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		)
 	}
 
+	func testSnapshotFileWithZlibPagesLoadsIntoItsModel() throws {
+		// An .szx 48K holding only bank 5, every byte 5A, compressed by zlib
+		// with its header and checksum.
+		//
+		let page: [UInt8] = [
+			0x78, 0xDA, 0xED, 0xC1, 0x31, 0x01, 0x00, 0x00, 0x00, 0xC2, 0xA0, 0x9E, 0xEB, 0x1F, 0xC4, 0x18,
+			0x3E, 0x40, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+			0x00, 0x00, 0x6F, 0x03, 0xB3, 0x1B, 0x81, 0x4B
+		]
+		let ramp: [UInt8] = [0x01, 0x00, 0x05] + page
+		var file = Array("ZXST".utf8) + [1, 4, 1, 0]
+		file += Array("RAMP".utf8) + [UInt8(ramp.count), 0, 0, 0] + ramp
+		let snapshotFile = try ZXSnapshotFile(data: Data(file))
+
+		let machine = try ZXSpectrum(snapshotFile: snapshotFile)
+		XCTAssertEqual(machine.model, .spectrum48K)
+		XCTAssertEqual(machine.memory.read(0x4000), 0x5A)
+		XCTAssertEqual(machine.memory.read(0x7FFF), 0x5A)
+		XCTAssertEqual(machine.memory.read(0x8000), 0x00)
+
+		let other = try ZXSpectrum(model: .spectrum128k, romProvider: BundleROMProvider())
+		XCTAssertThrowsError(try other.load(snapshotFile)) { error in
+			XCTAssertEqual(
+				error as? ZXError,
+				.invalidSnapshot(reason: "The snapshot is from a 48K Spectrum; this machine is a 128K.")
+			)
+		}
+	}
+
 	func testTapeRegressionMatrixRejectsMalformedTapeFixture() {
 		let malformed = Data([0x10, 0xE8, 0x03, 0x04, 0x00, 0x00, 0x01]) // truncated standard-speed payload
 		XCTAssertThrowsError(try ZXTapeImage(data: malformed))
