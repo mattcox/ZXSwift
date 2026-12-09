@@ -1840,17 +1840,16 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			hostFrames: [300, 600, 900]
 		)
 
-		// Hashes re-baselined 2026-12-07 for the new Z80 core and exact ULA
-		// contention (Phase 5): every access is now timed and contended where
-		// it happens. The tape still loads fully (all blocks consumed, 2
-		// fast-load hits).
+		// Hashes re-baselined 2026-12-09, when the fixture's BASIC line number
+		// was fixed to be stored high byte first, as the ROM expects. The
+		// tape still loads fully (all blocks consumed, 2 fast-load hits).
 		//
 		assertTapeMilestones(
 			observations,
 			expected: [
-				300: .init(checkpointHash: "90F0ED38764FCAB5", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
-				600: .init(checkpointHash: "EFFF45D2A434C006", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
-				900: .init(checkpointHash: "27A470E0F6BDD9F1", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0)
+				300: .init(checkpointHash: "6511070F99C768D8", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
+				600: .init(checkpointHash: "8D9E55AD22711BD1", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0),
+				900: .init(checkpointHash: "549791A86C1210CA", remainingBlocks: 0, fastLoadTrapHits: 2, fastSaveTrapHits: 0)
 			]
 		)
 	}

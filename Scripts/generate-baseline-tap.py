@@ -32,8 +32,9 @@ def pack_tap_block(flag: int, payload: bytes) -> bytes:
 def build_program_data() -> bytes:
     # One BASIC line:
     #   10 STOP
-    # Line format: [lineNumberLE][lineLengthLE][tokenizedContent][0x0D]
-    line_number = (10).to_bytes(2, "little")
+    # Line format: [lineNumberBE][lineLengthLE][tokenizedContent][0x0D]
+    # The ROM keeps line numbers high byte first, unlike everything else.
+    line_number = (10).to_bytes(2, "big")
     tokenized = bytes([0xE2, 0x0D])  # STOP + ENTER
     line_length = len(tokenized).to_bytes(2, "little")
     return line_number + line_length + tokenized

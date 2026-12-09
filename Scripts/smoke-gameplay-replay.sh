@@ -35,7 +35,7 @@ case "${SCENARIO}" in
       exit 1
     fi
     EXTRA_ARGS+=(--tap "${TAPE_PATH}" --auto-load-tape)
-    EXPECT_HASH="D89FE954D6EABB3F"
+    EXPECT_HASH="7FBA520470EE0A63"
     ;;
 
   dizzy_autoload)
