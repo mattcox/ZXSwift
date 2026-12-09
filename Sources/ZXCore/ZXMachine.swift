@@ -18,7 +18,8 @@ import Z80Core
 /// - **Interrupt end** (T-state 32, or 36 on the 128K): the ULA drops INT. An
 ///   interrupt not taken by then is missed, as on the real machine.
 /// - **Scanline**: at the end of each scanline the picture shows, the ULA
-///   draws that row of ``video``'s frame.
+///   draws that row of ``video``'s frame, or captures it for
+///   ``rowHandler``.
 /// - **Frame end**: the frame is finished, the sound catches up, and the
 ///   CPU's T-state count starts again at 0 for the next frame. Runs stop here,
 ///   so the host can take the frame before the next one draws over it.
@@ -50,6 +51,16 @@ public struct ZXMachine: Sendable {
 /// The picture, drawn a row at a time as the frame goes by.
 ///
 	public var video: ZXVideo
+
+/// Where each row of the picture goes, captured when it is due, instead of
+/// being drawn into ``video``'s frame.
+///
+/// `nil`, the default, draws every row at once. A host that draws rows
+/// some other way, on another thread or processor, or skips drawing them,
+/// takes them here; ``video``'s frame is then left as it was. The handler
+/// is called during ``run(for:)``, so should return quickly.
+///
+	public var rowHandler: (@Sendable (ZXVideoRow) -> Void)?
 
 /// Whether ``run(for:)`` stops at the ROM's tape routines, so the host can
 /// load or save a block instantly instead.
@@ -268,15 +279,22 @@ public struct ZXMachine: Sendable {
 		return endedFrame
 	}
 
-// Draws the next row of the picture from screen memory as it is now.
+// Captures the next row of the picture from screen memory as it is now,
+// and draws it, or hands it to the row handler.
 //
 	private mutating func drawRow() {
 		// FLASH swaps ink and paper every 16 frames.
 		//
 		let flashInverted = (frameCount >> 4) & 1 != 0
 		let border = bus.borderColor
-		bus.memory.pages.withBytes(ofPage: bus.memory.screenPage) { screen in
-			video.drawNextRow(screen: screen, border: border, flashInverted: flashInverted)
+		let row = bus.memory.pages.withBytes(ofPage: bus.memory.screenPage) { screen in
+			video.captureNextRow(screen: screen, border: border, flashInverted: flashInverted)
+		}
+		if let rowHandler {
+			rowHandler(row)
+		}
+		else {
+			video.render(row)
 		}
 	}
 

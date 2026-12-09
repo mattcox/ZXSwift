@@ -235,6 +235,43 @@ struct ZXMachineTests {
 		#expect(topLeft == [15, 8, 15, 8, 15, 8, 15, 15])
 	}
 
+	@Test("Rows handed to a row handler and rendered elsewhere make the same picture")
+	func rowHandler() {
+		// The rows the handler is given, in order. The handler is only
+		// called during the machine's run, on this thread.
+		//
+		final class Rows: @unchecked Sendable {
+			// Every row so far.
+			//
+			var rows: [ZXVideoRow] = []
+		}
+
+		var drawn = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K))
+		var handed = drawn
+		let rows = Rows()
+		handed.rowHandler = { rows.rows.append($0) }
+		for address in stride(from: 0x4000, to: 0x5B00, by: 37) {
+			drawn.bus.memory.write(UInt16(address), UInt8(truncatingIfNeeded: address))
+			handed.bus.memory.write(UInt16(address), UInt8(truncatingIfNeeded: address))
+		}
+		drawn.bus.output(0x00FE, 0x03, at: 0)
+		handed.bus.output(0x00FE, 0x03, at: 0)
+		#expect(drawn.run(for: Model.spectrum48K.cyclesPerFrame).endedFrame)
+		#expect(handed.run(for: Model.spectrum48K.cyclesPerFrame).endedFrame)
+
+		#expect(rows.rows.map(\.row) == Array(0..<ZXScreen.height))
+		#expect(handed.video.frame.pixels.allSatisfy { $0 == 0 }, "The machine left its own frame alone")
+
+		var frame = handed.video.frame
+		let renderer = ZXRowRenderer()
+		frame.pixels.withUnsafeMutableBufferPointer { pixels in
+			for row in rows.rows {
+				renderer.render(row, into: pixels)
+			}
+		}
+		#expect(frame.pixels == drawn.video.frame.pixels)
+	}
+
 	@Test("FLASH swaps ink and paper")
 	func flash() {
 		var screen = [UInt8](repeating: 0, count: ZXScreen.screenByteCount)
