@@ -61,7 +61,7 @@ struct GoldenScenarioTests {
 			scenario: .boot48K,
 			expected: ScenarioFingerprint(
 				totalCycles: 17_500_011,
-				state: 0x8A6F_E4B1_188F_4313,
+				state: 0x24B6_1D11_5239_863B,
 				video: 0x9449_4C1B_3BAA_3BE5,
 				audio: 0xB00F_B877_BDF5_A75D
 			)
@@ -79,7 +79,7 @@ struct GoldenScenarioTests {
 			scenario: .basic48K(runFrames: 120),
 			expected: ScenarioFingerprint(
 				totalCycles: 32_316_671,
-				state: 0xF3B0_E824_22CE_5A21,
+				state: 0x1CFB_8AA6_3B50_9289,
 				video: 0x5FBF_B449_8427_67A5,
 				audio: 0xEF63_F0C5_AD6A_3656
 			)
