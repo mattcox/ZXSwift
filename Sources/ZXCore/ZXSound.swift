@@ -107,6 +107,18 @@ public struct ZXSound: Sendable {
 ///   - cycle: The frame T-state.
 ///
 	public mutating func catchUp(to cycle: Int) {
+		// The 16K and 48K have only the speaker: its level, without looking
+		// at the AY, which costs a copy of it for every sample.
+		//
+		if case .none = ay {
+			let sample = speakerSample
+			while nextSampleCycle <= cycle {
+				samples.append(sample)
+				nextSampleCycle += sampleClock.nextInterval()
+			}
+			return
+		}
+
 		while nextSampleCycle <= cycle {
 			if ay != nil {
 				ay?.advance(cycles: nextSampleCycle - ayCycle)
@@ -142,10 +154,16 @@ public struct ZXSound: Sendable {
 // - Returns: The sample.
 //
 	private func mixedSample() -> Int16 {
-		var sample = beeperHigh ? Self.beeperLevel : -Self.beeperLevel
+		var sample = Int(speakerSample)
 		if let chip = ay?.mixedSample() {
 			sample += chip * Self.ayLevel / AY38910.maximumSample
 		}
 		return Int16(truncatingIfNeeded: sample)
+	}
+
+// The speaker on its own, as a sample.
+//
+	private var speakerSample: Int16 {
+		Int16(truncatingIfNeeded: beeperHigh ? Self.beeperLevel : -Self.beeperLevel)
 	}
 }

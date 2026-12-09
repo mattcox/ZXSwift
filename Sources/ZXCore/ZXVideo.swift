@@ -38,6 +38,18 @@ public struct ZXVideo: Sendable {
 ///
 	public let cyclesPerRow: Int
 
+// For each 4 bits of a bitmap byte, a mask over 4 pixels: 0xFF in each
+// pixel whose bit is set, the leftmost pixel from the highest bit. Rows
+// are drawn 4 pixels to a word, blending ink and paper through these.
+//
+	private let nibbleMasks: [UInt32]
+
+// For each attribute byte, its paper as four pixels, then its ink XOR its
+// paper, so a cell is drawn without working its colours out each time:
+// 512 words as FLASH cells normally show, then 512 with them inverted.
+//
+	private let attributeColors: [UInt32]
+
 /// Initialize a new picture, blank, with row 0 next.
 ///
 /// - Parameters:
@@ -47,6 +59,17 @@ public struct ZXVideo: Sendable {
 		frame = IndexedFrame(width: ZXScreen.width, height: ZXScreen.height)
 		cyclesPerRow = model.cyclesPerLine
 		firstRowCycle = (model.firstScreenLine - ZXScreen.borderY + 1) * model.cyclesPerLine
+		nibbleMasks = (0..<16).map { nibble in
+			// Built in memory order, the leftmost pixel in the lowest byte,
+			// then read as a word in the machine's own byte order.
+			//
+			var inMemoryOrder: UInt32 = 0
+			for pixel in 0..<4 where nibble & (0x08 >> pixel) != 0 {
+				inMemoryOrder |= 0xFF << (pixel * 8)
+			}
+			return UInt32(littleEndian: inMemoryOrder)
+		}
+		attributeColors = Self.attributeColors(flashInverted: false) + Self.attributeColors(flashInverted: true)
 	}
 
 /// The frame T-state at which `row` is drawn.
@@ -57,7 +80,7 @@ public struct ZXVideo: Sendable {
 /// - Returns: The frame T-state.
 ///
 	public func cycle(ofRow row: Int) -> Int {
-		firstRowCycle + row * cyclesPerRow
+		firstRowCycle &+ row &* cyclesPerRow
 	}
 
 /// Draws ``nextRow`` and moves on to the one below.
@@ -70,51 +93,96 @@ public struct ZXVideo: Sendable {
 	public mutating func drawNextRow(screen: UnsafeBufferPointer<UInt8>, border: UInt8, flashInverted: Bool) {
 		let row = nextRow
 		nextRow += 1
-		let start = row * ZXScreen.width
 		let y = row - ZXScreen.borderY
+		let borderWord = Self.fourPixels(border)
 
-		frame.pixels.withUnsafeMutableBufferPointer { pixels in
-			guard (0..<ZXScreen.activeHeight).contains(y) else {
-				for x in start..<(start + ZXScreen.width) {
-					pixels[x] = border
-				}
-				return
-			}
+		// Four pixels at a time: a row is 80 words, each border 8, and
+		// each byte of the bitmap two.
+		//
+		let wordsPerRow = ZXScreen.width / 4
+		let start = row &* wordsPerRow
+		let borderWords = ZXScreen.borderX / 4
 
-			for x in start..<(start + ZXScreen.borderX) {
-				pixels[x] = border
-			}
-			let rightBorder = start + ZXScreen.borderX + ZXScreen.activeWidth
-			for x in rightBorder..<(start + ZXScreen.width) {
-				pixels[x] = border
-			}
+		let colorsOffset = flashInverted ? 512 : 0
 
-			// The bitmap's rows are interleaved: the address bits of y go
-			// third, row-in-character, then character row. The attributes
-			// follow the bitmap, one row of 32 per character row.
-			//
-			let bitmapRow = ((y & 0xC0) << 5) | ((y & 0x07) << 8) | ((y & 0x38) << 2)
-			let attributeRow = ZXScreen.bitmapByteCount + (y >> 3) * 32
-			var x = start + ZXScreen.borderX
-			for column in 0..<32 {
-				let bits = screen[bitmapRow + column]
-				let attribute = screen[attributeRow + column]
+		nibbleMasks.withUnsafeBufferPointer { masks in
+			attributeColors.withUnsafeBufferPointer { colors in
+				frame.pixels.withUnsafeMutableBufferPointer { pixels in
+					pixels.withMemoryRebound(to: UInt32.self) { words in
+						guard (0..<ZXScreen.activeHeight).contains(y) else {
+							for x in start..<(start + wordsPerRow) {
+								words[x] = borderWord
+							}
+							return
+						}
 
-				let bright = (attribute & 0x40) >> 3
-				var ink = (attribute & 0x07) | bright
-				var paper = ((attribute >> 3) & 0x07) | bright
-				if attribute & 0x80 != 0 && flashInverted {
-					swap(&ink, &paper)
-				}
+						for x in start..<(start + borderWords) {
+							words[x] = borderWord
+						}
+						for x in (start + wordsPerRow - borderWords)..<(start + wordsPerRow) {
+							words[x] = borderWord
+						}
 
-				var mask: UInt8 = 0x80
-				while mask != 0 {
-					pixels[x] = bits & mask != 0 ? ink : paper
-					x += 1
-					mask >>= 1
+						// The bitmap's rows are interleaved: the address bits
+						// of y go third, row-in-character, then character row.
+						// The attributes follow the bitmap, one row of 32 per
+						// character row.
+						//
+						let bitmapRow = ((y & 0xC0) << 5) | ((y & 0x07) << 8) | ((y & 0x38) << 2)
+						let attributeRow = ZXScreen.bitmapByteCount + (y >> 3) * 32
+						var x = start + borderWords
+						for column in 0..<32 {
+							let bits = screen[bitmapRow + column]
+							let colorIndex = colorsOffset &+ Int(screen[attributeRow + column]) &* 2
+
+							// Paper, with ink wherever the mask is set.
+							//
+							let paperWord = colors[colorIndex]
+							let difference = colors[colorIndex &+ 1]
+							words[x] = paperWord ^ (difference & masks[Int(bits >> 4)])
+							words[x + 1] = paperWord ^ (difference & masks[Int(bits & 0x0F)])
+							x += 2
+						}
+					}
 				}
 			}
 		}
+	}
+
+// The paper and ink-XOR-paper words for every attribute byte.
+//
+// - Parameters:
+//   - flashInverted: Whether FLASH cells show ink as paper.
+//
+// - Returns: Two words for each attribute, paper first.
+//
+	private static func attributeColors(flashInverted: Bool) -> [UInt32] {
+		var colors: [UInt32] = []
+		colors.reserveCapacity(512)
+		for attribute in 0..<256 {
+			let bright = UInt8(attribute & 0x40) >> 3
+			var ink = UInt8(attribute & 0x07) | bright
+			var paper = UInt8((attribute >> 3) & 0x07) | bright
+			if attribute & 0x80 != 0 && flashInverted {
+				swap(&ink, &paper)
+			}
+			let paperWord = fourPixels(paper)
+			colors.append(paperWord)
+			colors.append(fourPixels(ink) ^ paperWord)
+		}
+		return colors
+	}
+
+// Four pixels of one colour, as a word.
+//
+// - Parameters:
+//   - index: The colour's palette index.
+//
+// - Returns: The word.
+//
+	@inline(__always)
+	private static func fourPixels(_ index: UInt8) -> UInt32 {
+		UInt32(index) &* 0x0101_0101
 	}
 }
 

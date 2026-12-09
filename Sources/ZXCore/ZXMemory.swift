@@ -50,6 +50,12 @@ public struct ZXMemory: Sendable {
 ///
 	public static let pageSize = 16 * 1024
 
+/// The power of two of ``pageSize``, given to every read and write so the
+/// slot and offset come from constants.
+///
+	@usableFromInline
+	static let pageShift: UInt16 = 14
+
 /// The number of RAM banks: 1, 3 or 8.
 ///
 	public var ramBankCount: Int {
@@ -95,7 +101,7 @@ public struct ZXMemory: Sendable {
 	@inlinable
 	@inline(__always)
 	public func read(_ address: UInt16) -> UInt8 {
-		pages.read(address)
+		pages.read(address, slotShift: Self.pageShift)
 	}
 
 /// Writes a byte through the current paging. Writes to ROM are discarded.
@@ -107,7 +113,7 @@ public struct ZXMemory: Sendable {
 	@inlinable
 	@inline(__always)
 	public mutating func write(_ address: UInt16, _ value: UInt8) {
-		pages.write(address, value)
+		pages.write(address, value, slotShift: Self.pageShift)
 	}
 
 /// Whether the ULA contends `address`. Also asked for I/O ports, whose

@@ -98,6 +98,21 @@ public struct ZXBus: Z80Bus, Sendable {
 	}
 
 	@inline(__always)
+	public mutating func internalWaitStates(_ count: Int, at address: UInt16, from cycle: Int) -> Int {
+		guard memory.isContended(address) else {
+			return 0
+		}
+		var waitStates = 0
+		var cycle = cycle
+		for _ in 0..<count {
+			let delay = contention.delay(at: cycle)
+			waitStates &+= delay
+			cycle &+= delay &+ 1
+		}
+		return waitStates
+	}
+
+	@inline(__always)
 	public mutating func ioWaitStates(_ port: UInt16, at cycle: Int) -> Int {
 		contention.ioWaitStates(port: port, at: cycle, highByteContended: memory.isContended(port))
 	}

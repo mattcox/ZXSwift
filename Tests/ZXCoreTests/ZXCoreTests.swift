@@ -96,6 +96,22 @@ struct ZXContentionTests {
 		#expect(contention128.delay(at: 14_361) == 6 && contention128.delay(at: 14_361 + 228) == 6)
 	}
 
+	@Test("Every T-state of a frame matches the pattern worked out by division", arguments: [Model.spectrum48K, .spectrum128k])
+	func wholeFrame(model: Model) {
+		let contention = ZXContention(model: model)
+		let first = model.firstContendedCycle
+		let span = 192 * model.cyclesPerLine
+		for cycle in 0..<model.cyclesPerFrame {
+			let sinceFirst = cycle - first
+			let inLine = sinceFirst % model.cyclesPerLine
+			let expected = sinceFirst < 0 || sinceFirst >= span || inLine >= 128 ? 0 : max(0, 6 - inLine % 8)
+			if contention.delay(at: cycle) != expected {
+				Issue.record("T-state \(cycle): \(contention.delay(at: cycle)), not \(expected)")
+				return
+			}
+		}
+	}
+
 	@Test("I/O cycles are delayed in the pattern for their port")
 	func ioPatterns() {
 		let contention = ZXContention(model: .spectrum48K)

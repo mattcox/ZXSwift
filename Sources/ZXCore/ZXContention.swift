@@ -83,6 +83,14 @@ public struct ZXContention: Sendable {
 	@usableFromInline
 	let contendedSpan: Int
 
+/// 2²⁴ over ``cyclesPerLine``, rounded up: multiplying by it and shifting
+/// right 24 bits divides by the line length exactly within
+/// ``contendedSpan``, without a division, which some processors have no
+/// instruction for.
+///
+	@usableFromInline
+	let lineReciprocal: UInt32
+
 /// T-states of each line in which the ULA reads screen memory.
 ///
 	@usableFromInline
@@ -97,6 +105,7 @@ public struct ZXContention: Sendable {
 		firstCycle = model.firstContendedCycle
 		cyclesPerLine = model.cyclesPerLine
 		contendedSpan = 192 * model.cyclesPerLine
+		lineReciprocal = UInt32(((1 << 24) + model.cyclesPerLine - 1) / model.cyclesPerLine)
 	}
 
 /// The delay for a contended access starting at frame T-state `cycle`.
@@ -112,7 +121,10 @@ public struct ZXContention: Sendable {
 		guard sinceFirst >= 0 && sinceFirst < contendedSpan else {
 			return 0
 		}
-		let inLine = sinceFirst % cyclesPerLine
+		// In 32 bits unsigned: the product needs all of them.
+		//
+		let line = Int((UInt32(truncatingIfNeeded: sinceFirst) &* lineReciprocal) >> 24)
+		let inLine = sinceFirst &- line &* cyclesPerLine
 		guard inLine < Self.contendedCyclesPerLine else {
 			return 0
 		}
