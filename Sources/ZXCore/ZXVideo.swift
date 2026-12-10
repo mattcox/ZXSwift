@@ -61,11 +61,7 @@ public struct ZXVideo: Sendable {
 	public init(model: Model) {
 		frame = IndexedFrame(width: ZXScreen.width, height: ZXScreen.height)
 		cyclesPerRow = model.cyclesPerLine
-		// The beam reaches the bitmap's top left pixel 1 T-state after the
-		// ULA first delays the CPU, as in Fuse.
-		//
-		let topLeftPixelCycle = model.firstContendedCycle + 1
-		firstRowCycle = topLeftPixelCycle - ZXScreen.borderY * model.cyclesPerLine - ZXVideoRow.leftBorderChunks * ZXBeam.cyclesPerChunk
+		firstRowCycle = model.topLeftPixelCycle - ZXScreen.borderY * model.cyclesPerLine - ZXVideoRow.leftBorderChunks * ZXBeam.cyclesPerChunk
 	}
 
 /// The frame T-state at which the beam reaches `row`'s first chunk.

@@ -1,4 +1,4 @@
-The ROM files ZXSpectrum16.rom, ZXSpectrum48.rom and ZXSpectrum128.rom are copyright Amstrad.
+The ROM files ZXSpectrum16.rom, ZXSpectrum48.rom, ZXSpectrum128.rom, ZXSpectrumPlus2.rom and ZXSpectrumPlus3.rom are copyright Amstrad. ZXSpectrumPlus3.rom holds the four ROMs of the +2A and +3.
 
 Amstrad have kindly given their permission for the redistribution of their copyrighted material but retain that copyright.
 

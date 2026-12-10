@@ -78,6 +78,53 @@ struct ZXMemoryTests {
 		memory.writePagingRegister(0x08)
 		#expect(memory.screenPage == 7)
 	}
+
+	@Test("+2A and +3: 1FFD picks the ROM's high bit, and 7FFD the low")
+	func plus3ROMs() {
+		let image = (0..<4).flatMap { [UInt8](repeating: UInt8(0x10 * ($0 + 1)), count: 16_384) }
+		var memory = ZXMemory(model: .spectrumPlus3, rom: image)
+		#expect(memory.read(0x0000) == 0x10 && memory.selectedROM == 0)
+		memory.writePagingRegister(0x10)
+		#expect(memory.read(0x0000) == 0x20 && !memory.isBASICROMPaged)
+		memory.writePlus3PagingRegister(0x04)
+		#expect(memory.read(0x0000) == 0x40 && memory.selectedROM == 3 && memory.isBASICROMPaged)
+		memory.writePagingRegister(0x00)
+		#expect(memory.read(0x0000) == 0x30)
+		memory.write(0x0000, 0xEE)
+		#expect(memory.read(0x0000) == 0x30, "ROM ignores writes")
+	}
+
+	@Test("+2A and +3: 1FFD's all-RAM layouts, writable everywhere, with banks 4 to 7 contended")
+	func plus3AllRAM() {
+		var memory = ZXMemory(model: .spectrumPlus2A, rom: rom(.spectrumPlus2A))
+		for bank in 0..<8 {
+			memory.pages.write(page: bank, offset: 0, UInt8(bank))
+		}
+		let layouts: [(UInt8, [UInt8])] = [(0x01, [0, 1, 2, 3]), (0x03, [4, 5, 6, 7]), (0x05, [4, 5, 6, 3]), (0x07, [4, 7, 6, 3])]
+		for (register, banks) in layouts {
+			memory.writePlus3PagingRegister(register)
+			#expect(memory.isAllRAM && !memory.isBASICROMPaged)
+			#expect((0..<4).map { memory.read(UInt16($0) << 14) } == banks, "1FFD \(register)")
+			#expect((0..<4).map { memory.isContended(UInt16($0) << 14) } == banks.map { $0 >= 4 })
+			#expect((0..<4).allSatisfy { !memory.isContendedWithoutMemoryRequest(UInt16($0) << 14) })
+		}
+		memory.write(0x0001, 0xAB)
+		#expect(memory.pages.read(page: 4, offset: 1) == 0xAB, "Slot 0 is writable RAM")
+
+		// Back to normal paging: bank 7 at C000 is contended, bank 3 isn't.
+		//
+		memory.writePlus3PagingRegister(0x00)
+		memory.writePagingRegister(0x07)
+		#expect(!memory.isAllRAM && memory.isContended(0x4000) && memory.isContended(0xC000) && !memory.isContended(0x8000))
+		memory.writePagingRegister(0x03)
+		#expect(!memory.isContended(0xC000))
+
+		// Locking 7FFD locks 1FFD too.
+		//
+		memory.writePagingRegister(0x20)
+		memory.writePlus3PagingRegister(0x01)
+		#expect(!memory.isAllRAM)
+	}
 }
 
 @Suite("Contention")
@@ -94,6 +141,16 @@ struct ZXContentionTests {
 
 		let contention128 = ZXContention(model: .spectrum128k)
 		#expect(contention128.delay(at: 14_361) == 6 && contention128.delay(at: 14_361 + 228) == 6)
+	}
+
+	@Test("+2A and +3: delays follow 1,0,7,6,5,4,3,2, and I/O is never delayed")
+	func plus3Pattern() {
+		let contention = ZXContention(model: .spectrumPlus3)
+		#expect(contention.delay(at: 14_360) == 0)
+		#expect((14_361..<14_369).map(contention.delay(at:)) == [1, 0, 7, 6, 5, 4, 3, 2])
+		#expect(contention.delay(at: 14_361 + 128) == 0 && contention.delay(at: 14_361 + 228) == 1)
+		#expect(contention.ioWaitStates(port: 0x40FE, at: 14_363, highByteContended: true) == 0)
+		#expect(contention.ioWaitStates(port: 0x00FE, at: 14_363, highByteContended: false) == 0)
 	}
 
 	@Test("Every T-state of a frame matches the pattern worked out by division", arguments: [Model.spectrum48K, .spectrum128k])
@@ -199,6 +256,32 @@ struct ZXBusTests {
 		#expect(read(first + 191 * line + 122) == 0x66 && read(first + 191 * line + 123) == 0x77, "The last pair")
 		#expect(read(first + 191 * line + 128) == 0xFF, "The right border")
 		#expect(read(first + 192 * line) == 0xFF, "The bottom border")
+	}
+
+	@Test("+2A and +3: ports decode 7FFD and 1FFD, a port nothing answers reads FF, and BFFD reads the AY")
+	func plus3Ports() {
+		var bus = ZXBus(model: .spectrumPlus2A, rom: rom(.spectrumPlus2A))
+		bus.memory.write(0x4000, 0x11)
+		#expect(bus.input(0x00FF, at: Model.spectrumPlus2A.firstScreenFetchCycle) == 0xFF)
+
+		// 3FFD isn't 7FFD on the +2A: A14 must be high.
+		//
+		bus.output(0x3FFD, 0x07, at: 0)
+		#expect(bus.memory.highBank == 0)
+		bus.output(0x7FFD, 0x07, at: 0)
+		#expect(bus.memory.highBank == 7)
+		bus.output(0x1FFD, 0x04, at: 0)
+		#expect(bus.memory.plus3PagingRegister == 0x04 && bus.memory.selectedROM == 2)
+
+		// Reading 7FFD doesn't page, as it does on the 128K.
+		//
+		_ = bus.input(0x7FFD, at: 0)
+		#expect(bus.memory.highBank == 7)
+
+		bus.output(0xFFFD, 0x07, at: 0)
+		bus.output(0xBFFD, 0x3C, at: 0)
+		#expect(bus.input(0xFFFD, at: 0) == 0x3C && bus.input(0xBFFD, at: 0) == 0x3C)
+		#expect(bus.ioWaitStates(0x40FE, at: 14_363) == 0 && bus.internalWaitStates(2, at: 0x4000, from: 14_363) == 0)
 	}
 
 	@Test("On the 128K, reading a port that decodes as 7FFD pages with the byte read")
@@ -679,6 +762,34 @@ struct ZXSnapshotFileTests {
 		#expect(snapshot.ramPages[0].allSatisfy { $0 == 0x11 })
 		#expect(snapshot.ramPages[7].allSatisfy { $0 == 0x77 })
 		#expect(snapshot.ramPages[5].allSatisfy { $0 == 0 })
+	}
+
+	@Test(".z80: the +2, +2A and +3 hardware bytes, and 1FFD from a 55-byte second header")
+	func z80LaterModels() throws {
+		let models: [(UInt8, UInt8, Model)] = [(12, 0, .spectrumPlus2), (4, 0x80, .spectrumPlus2), (13, 0, .spectrumPlus2A), (7, 0, .spectrumPlus3), (7, 0x80, .spectrumPlus2A), (8, 0, .spectrumPlus3)]
+		for (hardware, modified, model) in models {
+			var extra = le(0x6000) + [hardware, 0x13, 0, modified, 0x0E] + [UInt8](repeating: 0, count: 16)
+			extra += le(726) + [3]
+			extra += [UInt8](repeating: 0, count: 54 - extra.count) + [0x05]
+			let snapshot = try ZXSnapshotFile(bytes: z80Header(pc: 0, flags: 0) + le(55) + extra)
+			#expect(snapshot.model == model, "Hardware \(hardware)")
+			#expect(snapshot.pagingRegister == 0x13)
+			#expect(snapshot.plus3PagingRegister == (model.paging == .plus3 ? 0x05 : 0))
+		}
+	}
+
+	@Test(".szx: the +2, +2A and +3, and 1FFD from the SPCR block")
+	func szxLaterModels() throws {
+		for (id, model) in [(3, Model.spectrumPlus2), (4, .spectrumPlus2A), (5, .spectrumPlus3)] {
+			let file = szx(machine: UInt8(id), [("SPCR", [0x02, 0x17, 0x05, 0, 0, 0, 0, 0])])
+			let snapshot = try ZXSnapshotFile(bytes: file)
+			#expect(snapshot.model == model && snapshot.pagingRegister == 0x17)
+			#expect(snapshot.plus3PagingRegister == (model.paging == .plus3 ? 0x05 : 0))
+
+			var machine = ZXMachine(model: model, rom: rom(model))
+			snapshot.apply(to: &machine)
+			#expect(machine.bus.memory.plus3PagingRegister == snapshot.plus3PagingRegister)
+		}
 	}
 
 	@Test(".z80 files from other hardware, or cut short, throw")

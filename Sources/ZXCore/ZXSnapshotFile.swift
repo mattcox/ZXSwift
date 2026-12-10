@@ -11,8 +11,8 @@ import Z80Core
 /// A machine's state read from a snapshot file in one of the formats other
 /// emulators save: `.sna`, `.z80` or `.szx`.
 ///
-/// Each format holds the Z80's registers, the RAM, the border and the 128K's
-/// paging and AY. Version 3 `.z80` files and `.szx` files also hold the
+/// Each format holds the Z80's registers, the RAM, the border, and the paging
+/// and AY of the 128K and later. Version 3 `.z80` files and `.szx` files also hold the
 /// T-state in the frame the snapshot was taken at; the others start at
 /// T-state 69664, a little before the frame interrupt, as they do in Fuse.
 /// Peripherals a file describes, such as disk interfaces, are left out.
@@ -47,14 +47,18 @@ public struct ZXSnapshotFile: Sendable {
 	public var cpu = Z80CPU()
 
 /// The RAM, one array of ``ZXMemory/pageSize`` bytes for each of the model's
-/// RAM pages, in ``ZXMemory``'s order: the 48K's from `4000` up, the 128K's
-/// by bank.
+/// RAM pages, in ``ZXMemory``'s order: the 48K's from `4000` up, the 128K
+/// and later's by bank.
 ///
 	public var ramPages: [[UInt8]]
 
-/// The last value written to the 128K's paging port, `7FFD`.
+/// The last value written to the paging port of the 128K and later, `7FFD`.
 ///
 	public var pagingRegister: UInt8 = 0
+
+/// The last value written to the +2A and +3's second paging port, `1FFD`.
+///
+	public var plus3PagingRegister: UInt8 = 0
 
 /// The border colour, 0 to 7.
 ///
@@ -137,7 +141,7 @@ public struct ZXSnapshotFile: Sendable {
 		for (page, bytes) in ramPages.enumerated() {
 			machine.bus.memory.pages.load(bytes, intoPage: page)
 		}
-		machine.bus.memory.restorePaging(register: pagingRegister, locked: pagingRegister & 0x20 != 0)
+		machine.bus.memory.restorePaging(register: pagingRegister, plus3Register: plus3PagingRegister, locked: pagingRegister & 0x20 != 0)
 		machine.bus.borderColor = borderColor & 0x07
 		if !ayRegisters.isEmpty {
 			for (index, value) in ayRegisters.enumerated() {
@@ -176,7 +180,7 @@ public struct ZXSnapshotFile: Sendable {
 		self.model = model
 		cpu.cycles = Self.defaultCycle
 		ramPages = [[UInt8]](repeating: [UInt8](repeating: 0, count: Self.pageSize), count: model.ramSize / Self.pageSize)
-		if model == .spectrum128k {
+		if model.hasAY {
 			ayRegisters = [UInt8](repeating: 0, count: 16)
 		}
 	}
@@ -202,7 +206,7 @@ public struct ZXSnapshotFile: Sendable {
 					case 0: 2
 					default: nil
 				}
-			case .spectrum128k:
+			case .spectrum128k, .spectrumPlus2, .spectrumPlus2A, .spectrumPlus3:
 				(0..<8).contains(bank) ? bank : nil
 		}
 	}
@@ -313,7 +317,7 @@ public struct ZXSnapshotFile: Sendable {
 
 // Reads a `.z80` file. Version 1 holds a 48K's RAM after a 30-byte
 // header; versions 2 and 3 add a second header with the model, the
-// 128K's ports and the frame T-state, then hold the RAM as numbered
+// paging ports and the frame T-state, then hold the RAM as numbered
 // pages. Either may compress runs of bytes.
 //
 // - Parameters:
@@ -396,7 +400,7 @@ public struct ZXSnapshotFile: Sendable {
 		}
 
 		snapshot.cpu.pc = word(bytes, 32)
-		if model == .spectrum128k {
+		if model.paging != .none {
 			snapshot.pagingRegister = bytes[35]
 			snapshot.aySelectedRegister = bytes[38] & 0x0F
 			snapshot.ayRegisters = Array(bytes[39..<55])
@@ -410,6 +414,9 @@ public struct ZXSnapshotFile: Sendable {
 			let quarterIndex = Int(bytes[57])
 			let cycle = ((quarterIndex + 1) % 4 + 1) * quarter - (countDown + 1)
 			snapshot.cpu.cycles = (0..<model.cyclesPerFrame).contains(cycle) ? cycle : 0
+		}
+		if extraLength == 55 && model.paging == .plus3 {
+			snapshot.plus3PagingRegister = bytes[z80HeaderLength + 2 + 54]
 		}
 
 		var offset = z80HeaderLength + 2 + extraLength
@@ -432,7 +439,7 @@ public struct ZXSnapshotFile: Sendable {
 			// some emulators: they are skipped.
 			//
 			let bank: Int?
-			if model == .spectrum128k {
+			if model.paging != .none {
 				bank = (3...10).contains(number) ? number - 3 : nil
 			}
 			else {
@@ -457,7 +464,8 @@ public struct ZXSnapshotFile: Sendable {
 //   - hardware: The hardware byte.
 //   - isVersion2: Whether the file is version 2, which numbers the
 //     128K models differently.
-//   - modified: The flag that makes a 48K a 16K, and a 128K a +2.
+//   - modified: The flag that makes a 48K a 16K, a 128K a +2, and a +3 a
+//     +2A.
 //
 // - Returns: The model.
 //
@@ -470,10 +478,18 @@ public struct ZXSnapshotFile: Sendable {
 				// A 48K, perhaps with an Interface 1 or a +D.
 				//
 				return modified ? .spectrum16K : .spectrum48K
-			case (3, true), (4, _), (5, false), (6, false), (12, false):
-				// A 128K or +2, perhaps with an Interface 1 or a +D.
+			case (3, true), (4, _), (5, false), (6, false):
+				// A 128K, perhaps with an Interface 1 or a +D; or a +2.
 				//
-				return .spectrum128k
+				return modified ? .spectrumPlus2 : .spectrum128k
+			case (12, false):
+				return .spectrumPlus2
+			case (7, _), (8, _):
+				// A +3, or a +2A.
+				//
+				return modified ? .spectrumPlus2A : .spectrumPlus3
+			case (13, false):
+				return .spectrumPlus2A
 			default:
 				throw ZXSnapshotFileError(reason: "The .z80 file is from hardware type \(hardware), which isn't supported.")
 		}
@@ -542,8 +558,14 @@ public struct ZXSnapshotFile: Sendable {
 				model = .spectrum16K
 			case 1:
 				model = .spectrum48K
-			case 2, 3:
+			case 2:
 				model = .spectrum128k
+			case 3:
+				model = .spectrumPlus2
+			case 4:
+				model = .spectrumPlus2A
+			case 5:
+				model = .spectrumPlus3
 			default:
 				throw ZXSnapshotFileError(reason: "The .szx file is from machine type \(bytes[6]), which isn't supported.")
 		}
@@ -572,8 +594,11 @@ public struct ZXSnapshotFile: Sendable {
 						throw ZXSnapshotFileError(reason: "The .szx file's SPCR block is too short.")
 					}
 					snapshot.borderColor = data[0] & 0x07
-					if model == .spectrum128k {
+					if model.paging != .none {
 						snapshot.pagingRegister = data[1]
+					}
+					if model.paging == .plus3 && data.count >= 3 {
+						snapshot.plus3PagingRegister = data[2]
 					}
 				case (0x52, 0x41, 0x4D, 0x50):
 					// RAMP: a RAM page.
@@ -585,7 +610,7 @@ public struct ZXSnapshotFile: Sendable {
 					guard data.count >= 18 else {
 						throw ZXSnapshotFileError(reason: "The .szx file's AY block is too short.")
 					}
-					if model == .spectrum128k {
+					if model.hasAY {
 						snapshot.aySelectedRegister = data[1] & 0x0F
 						snapshot.ayRegisters = Array(data[2..<18])
 					}

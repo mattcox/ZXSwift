@@ -11,7 +11,7 @@ import Z80Core
 
 /// Everything the Spectrum's Z80 is wired to: memory, the ULA's port
 /// (keyboard, border, speaker, tape), the Kempston joystick, and on the 128K
-/// the paging port and the AY chip.
+/// and later the paging ports and the AY chip.
 ///
 /// Times are frame T-states, as the CPU counts them: the machine starts the
 /// CPU's count again at every frame.
@@ -130,7 +130,7 @@ public struct ZXBus: Z80Bus, Sendable {
 
 	@inline(__always)
 	public mutating func internalWaitStates(_ count: Int, at address: UInt16, from cycle: Int) -> Int {
-		guard memory.isContended(address) else {
+		guard memory.isContendedWithoutMemoryRequest(address) else {
 			return 0
 		}
 		var waitStates = 0
@@ -145,15 +145,16 @@ public struct ZXBus: Z80Bus, Sendable {
 
 	@inline(__always)
 	public mutating func ioWaitStates(_ port: UInt16, at cycle: Int) -> Int {
-		contention.ioWaitStates(port: port, at: cycle, highByteContended: memory.isContended(port))
+		contention.ioWaitStates(port: port, at: cycle, highByteContended: memory.isContendedWithoutMemoryRequest(port))
 	}
 
 /// Each device answers the port addresses it decodes. A port nothing
 /// answers reads the floating bus: the byte the ULA is fetching from the
-/// screen at that moment, or `FF` when it isn't fetching.
+/// screen at that moment, or `FF` when it isn't fetching. On the +2A and
+/// +3 it reads `FF`, as in Fuse.
 ///
-/// On the 128K, a read of a port that decodes as `7FFD` also writes the
-/// byte read to the paging register, as on the real machine.
+/// On the 128K and +2, a read of a port that decodes as `7FFD` also writes
+/// the byte read to the paging register, as on the real machine.
 ///
 /// - Parameters:
 ///   - port: The full 16-bit port address.
@@ -174,7 +175,12 @@ public struct ZXBus: Z80Bus, Sendable {
 			value = kempston.rawValue
 		}
 		else if port & 0xC002 == 0xC000, let register = sound.ay?.readSelectedRegister() {
-			// FFFD: the AY's selected register (128K only).
+			// FFFD: the AY's selected register (128K and later).
+			//
+			value = register
+		}
+		else if port & 0xC002 == 0x8000 && memory.model.paging == .plus3, let register = sound.ay?.readSelectedRegister() {
+			// BFFD reads it too on the +2A and +3.
 			//
 			value = register
 		}
@@ -184,7 +190,7 @@ public struct ZXBus: Z80Bus, Sendable {
 			//
 			value = floatingBus(at: cycle &+ ioWaitStates(port, at: cycle) &+ 3)
 		}
-		if port & 0x8002 == 0 && memory.model == .spectrum128k {
+		if port & 0x8002 == 0 && memory.model.paging == .spectrum128 {
 			writePagingRegister(value, at: ioWriteCycle(port, at: cycle))
 		}
 		return value
@@ -202,6 +208,9 @@ public struct ZXBus: Z80Bus, Sendable {
 //
 	private func floatingBus(at cycle: Int) -> UInt8 {
 		let model = memory.model
+		guard !model.hasGateArray else {
+			return 0xFF
+		}
 		let sinceFirst = cycle &- model.firstScreenFetchCycle
 		guard sinceFirst >= 0 else {
 			return 0xFF
@@ -234,7 +243,7 @@ public struct ZXBus: Z80Bus, Sendable {
 // - Returns: The frame T-state.
 //
 	private func ioWriteCycle(_ port: UInt16, at cycle: Int) -> Int {
-		let delay = memory.isContended(port) ? contention.delay(at: cycle) : 0
+		let delay = memory.isContendedWithoutMemoryRequest(port) ? contention.delay(at: cycle) : 0
 		return cycle &+ delay &+ 1
 	}
 
@@ -263,13 +272,26 @@ public struct ZXBus: Z80Bus, Sendable {
 			micHigh = value & 0x08 != 0
 			sound.setBeeper(value & 0x10 != 0, at: cycle)
 		}
-		guard memory.model == .spectrum128k else {
-			return
-		}
-		if port & 0x8002 == 0 {
-			// 7FFD: decoded from A15 and A1 low.
-			//
-			writePagingRegister(value, at: ioWriteCycle(port, at: cycle))
+		switch memory.model.paging {
+			case .none:
+				return
+			case .spectrum128:
+				if port & 0x8002 == 0 {
+					// 7FFD: decoded from A15 and A1 low.
+					//
+					writePagingRegister(value, at: ioWriteCycle(port, at: cycle))
+				}
+			case .plus3:
+				if port & 0xC002 == 0x4000 {
+					// 7FFD: decoded from A15 low, A14 high and A1 low.
+					//
+					writePagingRegister(value, at: ioWriteCycle(port, at: cycle))
+				}
+				else if port & 0xF002 == 0x1000 {
+					// 1FFD: decoded from A15 to A12 as 0001, and A1 low.
+					//
+					memory.writePlus3PagingRegister(value)
+				}
 		}
 		switch port & 0xC002 {
 			case 0xC000:

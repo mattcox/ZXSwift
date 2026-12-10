@@ -22,9 +22,9 @@ struct ZXRun: AsyncParsableCommand {
 		abstract: "Runs the ZX Spectrum emulator headlessly for deterministic CLI testing."
 	)
 
-/// The model: 16k, 48k or 128k.
+/// The model: 16k, 48k, 128k, +2, +2a or +3.
 ///
-	@Option(name: .shortAndLong, help: "Model: 16k, 48k, or 128k")
+	@Option(name: .shortAndLong, help: "Model: 16k, 48k, 128k, +2, +2a, or +3")
 	var model: String = "48k"
 
 /// A ROM file to use in place of the bundled one.
@@ -166,7 +166,7 @@ struct ZXRun: AsyncParsableCommand {
 ///
 	mutating func validate() throws {
 		guard Model(argument: model) != nil else {
-			throw ValidationError("Unsupported model: \(model). Use 16k, 48k, or 128k.")
+			throw ValidationError("Unsupported model: \(model). Use 16k, 48k, 128k, +2, +2a, or +3.")
 		}
 
 		if let rom {
@@ -2462,10 +2462,10 @@ struct ZXRun: AsyncParsableCommand {
 				guard readiness.isReady else {
 					return
 				}
-				// The 128K looks ready well before its start-up menu is up,
-				// and a key pressed before then is lost.
+				// The 128K and later look ready well before their start-up
+				// menu is up, and a key pressed before then is lost.
 				//
-				if machine.model == .spectrum128k && frame < Self.menuReadyFrame {
+				if machine.model.paging != .none && frame < Self.menuReadyFrame {
 					return
 				}
 				startFrame = frame
@@ -2492,8 +2492,8 @@ struct ZXRun: AsyncParsableCommand {
 				self.releaseFrame = nil
 				if currentStage == .submit, case .key(.enter)? = releasedTap {
 					completionFrame = frame
-					if machine.model == .spectrum128k {
-						print("Auto-load: picked Tape Loader from the start-up menu.")
+					if machine.model.paging != .none {
+						print("Auto-load: picked the loader from the start-up menu.")
 					}
 					else {
 						print("Auto-load: entered LOAD \"\" and ENTER.")
@@ -2510,10 +2510,10 @@ struct ZXRun: AsyncParsableCommand {
 
 			let linePrefix = currentEditLinePrefix(machine)
 
-			// The 128K boots to its start-up menu with Tape Loader picked, so
-			// ENTER alone loads the tape.
+			// The 128K and later boot to a start-up menu with the loader
+			// picked, so ENTER alone loads the tape.
 			//
-			if machine.model == .spectrum128k {
+			if machine.model.paging != .none {
 				currentStage = .submit
 			}
 

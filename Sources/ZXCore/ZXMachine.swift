@@ -525,6 +525,18 @@ public enum ZXTapeTrap {
 ///
 	public static let loadBytesCallSites: (UInt16, UInt16) = (0x076E, 0x0802)
 
+/// On the +2A and +3, where the editor ROM reaches LD-BYTES in the 48K
+/// BASIC ROM through a routine the ROM copies to RAM: the address that
+/// routine returns to, and where it keeps the address to go back to in the
+/// editor ROM.
+///
+	public static let plus3ROMSwitchReturn: (address: UInt16, savedReturn: UInt16) = (0x5B2A, 0x5B5A)
+
+/// The two places in the +2A and +3 editor ROM that call LD-BYTES for a
+/// LOAD command, as the ROM switch routine saves them.
+///
+	public static let plus3LoadReturns: (UInt16, UInt16) = (0x0887, 0x34EE)
+
 /// Whether `address` is one of the tape traps.
 ///
 /// - Parameters:
@@ -550,6 +562,18 @@ public enum ZXTapeTrap {
 ///
 	public static func isLoadCallSite(_ address: UInt16) -> Bool {
 		address == loadBytesCallSites.0 || address == loadBytesCallSites.1
+	}
+
+/// Whether `address` is where the +2A and +3 editor ROM goes back to after
+/// calling LD-BYTES for a LOAD command.
+///
+/// - Parameters:
+///   - address: The address saved by the ROM switch routine.
+///
+/// - Returns: Whether it is one of the LOAD command's calls.
+///
+	public static func isPlus3LoadReturn(_ address: UInt16) -> Bool {
+		address == plus3LoadReturns.0 || address == plus3LoadReturns.1
 	}
 
 /// Whether `address` is an entry point of LD-BYTES.

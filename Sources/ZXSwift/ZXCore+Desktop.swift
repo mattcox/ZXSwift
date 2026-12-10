@@ -28,6 +28,12 @@ public extension Model {
 				self = .spectrum48K
 			case "128k", "128", "spectrum128k", "spectrum128":
 				self = .spectrum128k
+			case "+2", "plus2", "spectrumplus2":
+				self = .spectrumPlus2
+			case "+2a", "plus2a", "+2b", "plus2b", "spectrumplus2a":
+				self = .spectrumPlus2A
+			case "+3", "plus3", "spectrumplus3":
+				self = .spectrumPlus3
 			default:
 				return nil
 		}
@@ -43,6 +49,10 @@ public extension Model {
 				"ZXSpectrum48"
 			case .spectrum128k:
 				"ZXSpectrum128"
+			case .spectrumPlus2:
+				"ZXSpectrumPlus2"
+			case .spectrumPlus2A, .spectrumPlus3:
+				"ZXSpectrumPlus3"
 		}
 	}
 }

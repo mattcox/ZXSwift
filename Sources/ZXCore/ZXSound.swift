@@ -9,7 +9,7 @@
 import AY38910
 import EmulatorKit
 
-/// The beeper and, on the 128K, the AY chip, mixed into 44.1 kHz mono samples.
+/// The beeper and, on the 128K and later, the AY chip, mixed into 44.1 kHz mono samples.
 ///
 /// Samples are made lazily: nothing happens per instruction. Just before the
 /// sound changes (the beeper bit flips, or an AY register is written), the
@@ -26,7 +26,7 @@ public struct ZXSound: Sendable {
 ///
 	public private(set) var beeperHigh = false
 
-/// The 128K's sound chip, clocked at half the CPU clock.
+/// The sound chip of the 128K and later, clocked at half the CPU clock.
 ///
 	public var ay: AY38910?
 
@@ -52,7 +52,7 @@ public struct ZXSound: Sendable {
 ///   - model: The Spectrum the sound belongs to.
 ///
 	public init(model: Model) {
-		ay = model == .spectrum128k ? AY38910(clockDivider: 2) : nil
+		ay = model.hasAY ? AY38910(clockDivider: 2) : nil
 		var clock = RateConverter(sourceRate: model.cpuClockHz, targetRate: Self.sampleRate)
 		nextSampleCycle = clock.nextInterval()
 		sampleClock = clock

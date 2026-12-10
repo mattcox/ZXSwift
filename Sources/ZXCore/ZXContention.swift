@@ -18,7 +18,7 @@ public extension Model {
 		switch self {
 			case .spectrum16K, .spectrum48K:
 				224
-			case .spectrum128k:
+			case .spectrum128k, .spectrumPlus2, .spectrumPlus2A, .spectrumPlus3:
 				228
 		}
 	}
@@ -30,9 +30,9 @@ public extension Model {
 	@inlinable
 	var interruptLength: Int {
 		switch self {
-			case .spectrum16K, .spectrum48K:
+			case .spectrum16K, .spectrum48K, .spectrumPlus2A, .spectrumPlus3:
 				32
-			case .spectrum128k:
+			case .spectrum128k, .spectrumPlus2:
 				36
 		}
 	}
@@ -55,8 +55,22 @@ public extension Model {
 		switch self {
 			case .spectrum16K, .spectrum48K:
 				14_335
-			case .spectrum128k:
+			case .spectrum128k, .spectrumPlus2, .spectrumPlus2A, .spectrumPlus3:
 				14_361
+		}
+	}
+
+/// The T-state at which the beam reaches the bitmap's top-left pixel.
+///
+	@inlinable
+	var topLeftPixelCycle: Int {
+		switch self {
+			case .spectrum16K, .spectrum48K:
+				14_336
+			case .spectrum128k, .spectrumPlus2:
+				14_362
+			case .spectrumPlus2A, .spectrumPlus3:
+				14_365
 		}
 	}
 }
@@ -65,13 +79,18 @@ public extension Model {
 ///
 /// While the ULA draws the 192 lines of the screen, it reads the screen
 /// memory for the first 128 T-states of each line. A CPU access to memory the
-/// ULA shares (`4000`–`7FFF`, and on the 128K the odd RAM banks) during those
-/// T-states is held until the ULA's next free slot. The delay depends only on
-/// where the access falls in the ULA's 8 T-state cycle:
+/// ULA shares (`4000`–`7FFF`, on the 128K and +2 the odd RAM banks, and on
+/// the +2A and +3 banks 4 to 7) during those T-states is held until the
+/// ULA's next free slot. The delay depends only on where the access falls in
+/// the ULA's 8 T-state cycle, and on the model:
 ///
 /// | T-state in the cycle | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 /// |----------------------|---|---|---|---|---|---|---|---|
-/// | Delay                | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 0 |
+/// | 16K, 48K, 128K, +2   | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 0 |
+/// | +2A, +3              | 1 | 0 | 7 | 6 | 5 | 4 | 3 | 2 |
+///
+/// The +2A and +3's gate array delays only memory accesses: not the
+/// cycles in which an instruction works without the bus, nor I/O.
 ///
 /// It is worked out from the frame T-state each time, rather than looked up
 /// in a table, because a table for a whole frame is 70 KB, too much for a
@@ -101,6 +120,17 @@ public struct ZXContention: Sendable {
 	@usableFromInline
 	let lineReciprocal: UInt32
 
+/// The delay at each T-state of the ULA's 8 T-state cycle, a byte each,
+/// the first in the lowest byte.
+///
+	@usableFromInline
+	let delays: UInt64
+
+/// Whether the ULA delays I/O: not on the +2A and +3.
+///
+	@usableFromInline
+	let delaysIO: Bool
+
 /// T-states of each line in which the ULA reads screen memory.
 ///
 	@usableFromInline
@@ -116,6 +146,8 @@ public struct ZXContention: Sendable {
 		cyclesPerLine = model.cyclesPerLine
 		contendedSpan = 192 * model.cyclesPerLine
 		lineReciprocal = UInt32(((1 << 24) + model.cyclesPerLine - 1) / model.cyclesPerLine)
+		delays = model.hasGateArray ? 0x0203_0405_0607_0001 : 0x0000_0102_0304_0506
+		delaysIO = !model.hasGateArray
 	}
 
 /// The delay for a contended access starting at frame T-state `cycle`.
@@ -123,7 +155,7 @@ public struct ZXContention: Sendable {
 /// - Parameters:
 ///   - cycle: The frame T-state.
 ///
-/// - Returns: The extra T-states, 0 to 6.
+/// - Returns: The extra T-states, 0 to 7.
 ///
 	@inlinable
 	public func delay(at cycle: Int) -> Int {
@@ -138,8 +170,7 @@ public struct ZXContention: Sendable {
 		guard inLine < Self.contendedCyclesPerLine else {
 			return 0
 		}
-		let phase = inLine & 7
-		return phase < 6 ? 6 - phase : 0
+		return Int(truncatingIfNeeded: delays &>> UInt64(truncatingIfNeeded: (inLine & 7) &<< 3)) & 0xFF
 	}
 
 /// The extra T-states in an I/O cycle starting at `cycle`.
@@ -158,6 +189,8 @@ public struct ZXContention: Sendable {
 /// | yes                 | yes      | C:1, C:3          |
 /// | yes                 | no       | C:1, C:1, C:1, C:1 |
 ///
+/// On the +2A and +3 an I/O cycle is never delayed.
+///
 /// - Parameters:
 ///   - port: The full 16-bit port address.
 ///   - cycle: The frame T-state the I/O cycle starts on.
@@ -167,6 +200,9 @@ public struct ZXContention: Sendable {
 ///
 	@inlinable
 	public func ioWaitStates(port: UInt16, at cycle: Int, highByteContended: Bool) -> Int {
+		guard delaysIO else {
+			return 0
+		}
 		let isULAPort = port & 0x0001 == 0
 		var time = cycle
 		switch (highByteContended, isULAPort) {

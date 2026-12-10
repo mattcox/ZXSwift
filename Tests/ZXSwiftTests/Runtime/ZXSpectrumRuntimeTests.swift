@@ -1822,6 +1822,26 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertEqual(diagnostics.fastLoadTrapSuccessfulBlocks, 2)
 	}
 
+	func testLaterModelsLoadATapeFromTheStartUpMenusLoader() throws {
+		for model in [Model.spectrumPlus2, .spectrumPlus2A] {
+			let machine = try ZXSpectrum(model: model, romProvider: BundleROMProvider())
+			machine.fastTapeTrapPolicy = .automatic
+			try machine.insertTape(data: try loadBaselineTapFixtureData())
+
+			// The menu opens with the loader picked: ENTER loads the tape
+			// through the 48K BASIC ROM, where the traps take it. The +2A
+			// reaches it through a routine in RAM, which the automatic
+			// policy must still see as the LOAD command.
+			//
+			try stepHostFrames(150, machine: machine)
+			try pressKey(.enter, holdFrames: 4, releaseFrames: 250, machine: machine)
+
+			let diagnostics = machine.tapeDiagnostics
+			XCTAssertEqual(machine.remainingTapeBlocks, 0, model.displayName)
+			XCTAssertEqual(diagnostics.fastLoadTrapSuccessfulBlocks, 2, model.displayName)
+		}
+	}
+
 	func testTapeRegressionMatrix128KBaselineAutoloadMilestones() throws {
 		let machine = try ZXSpectrum(model: .spectrum128k, romProvider: BundleROMProvider())
 		try machine.insertTape(data: try loadBaselineTapFixtureData())

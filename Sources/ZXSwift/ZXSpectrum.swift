@@ -961,7 +961,8 @@ extension ZXSpectrum {
 
 // Whether LD-BYTES was called from the ROM's LOAD command, so the
 // automatic policy may trap it. A custom loader that jumps in is left to
-// run.
+// run. On the +2A and +3, the editor ROM's LOAD command calls it through
+// the ROM switch routine in RAM.
 //
 // - Parameters:
 //   - stackPointer: SP, pointing at LD-BYTES's return address.
@@ -970,6 +971,9 @@ extension ZXSpectrum {
 //
 	private func isAutomaticFastLoadEntryTrapAllowed(stackPointer: UInt16) -> Bool {
 		let returnAddress = memory.readWord(stackPointer)
+		if model.paging == .plus3 && returnAddress == ZXTapeTrap.plus3ROMSwitchReturn.address {
+			return ZXTapeTrap.isPlus3LoadReturn(memory.readWord(ZXTapeTrap.plus3ROMSwitchReturn.savedReturn))
+		}
 		return ZXTapeTrap.isLoadCallSite(returnAddress &- 3)
 	}
 
@@ -1237,6 +1241,11 @@ public extension ZXSpectrum {
 ///
 		let pagingRegister: UInt8
 
+/// The last value written to port `1FFD`, on the +2A and +3. Absent in
+/// snapshots saved before those models were added.
+///
+		let plus3PagingRegister: UInt8?
+
 /// Whether paging is locked.
 ///
 		let pagingLocked: Bool
@@ -1269,7 +1278,7 @@ public extension ZXSpectrum {
 ///
 		let beeperHigh: Bool
 
-/// The AY chip, on the 128K.
+/// The AY chip, on the 128K and later.
 ///
 		let ay: AY38910.Snapshot?
 
@@ -1313,6 +1322,7 @@ extension ZXSpectrum: SnapshotCodableMachine {
 		let hardware = HardwareState(
 			ramBanks: (0..<bus.memory.ramBankCount).map { Data(bus.memory.pages.bytes(ofPage: $0)) },
 			pagingRegister: bus.memory.pagingRegister,
+			plus3PagingRegister: bus.memory.plus3PagingRegister,
 			pagingLocked: bus.memory.isPagingLocked,
 			keyboardRows: bus.keyboard.rows,
 			kempston: bus.kempston.rawValue,
@@ -1380,7 +1390,7 @@ extension ZXSpectrum: SnapshotCodableMachine {
 		for (bank, bytes) in hardware.ramBanks.enumerated() {
 			restored.bus.memory.pages.load(bytes, intoPage: bank)
 		}
-		restored.bus.memory.restorePaging(register: hardware.pagingRegister, locked: hardware.pagingLocked)
+		restored.bus.memory.restorePaging(register: hardware.pagingRegister, plus3Register: hardware.plus3PagingRegister ?? 0, locked: hardware.pagingLocked)
 		restored.bus.keyboard.restore(rows: hardware.keyboardRows)
 		restored.bus.kempston = ZXKempstonJoystickState(rawValue: hardware.kempston & 0x1F)
 		restored.bus.borderColor = hardware.borderColor & 0x07
