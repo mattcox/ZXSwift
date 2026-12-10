@@ -36,21 +36,21 @@ struct Command: AsyncParsableCommand {
 /// - Throws: `ValidationError` if not.
 ///
 	mutating func validate() throws {
-		guard FileManager.default.fileExists(atPath: input.path()) else {
+		guard FileManager.default.fileExists(atPath: input.path(percentEncoded: false)) else {
 			throw ValidationError("Input file does not exist")
 		}
 		
 		if let output {
-			if FileManager.default.fileExists(atPath: output.path()) {
-				guard FileManager.default.isWritableFile(atPath: output.path()) else {
+			if FileManager.default.fileExists(atPath: output.path(percentEncoded: false)) {
+				guard FileManager.default.isWritableFile(atPath: output.path(percentEncoded: false)) else {
 					throw ValidationError("The provided output file is not writeable")
 				}
 			}
 		}
 		else {
 			let output = input.deletingPathExtension().appendingPathExtension("instructions")
-			if FileManager.default.fileExists(atPath: output.path()) {
-				guard FileManager.default.isWritableFile(atPath: output.path()) else {
+			if FileManager.default.fileExists(atPath: output.path(percentEncoded: false)) {
+				guard FileManager.default.isWritableFile(atPath: output.path(percentEncoded: false)) else {
 					throw ValidationError("The output file is not writeable")
 				}
 			}

@@ -163,6 +163,7 @@ public final class ZXSpectrum {
 	private var tapeDeck = ZXTapeDeck()
 	private var tapeHasNonFastLoadBlocks: Bool = false
 	private var tapeReadActivityScore: Int = 0
+	private var tapeReadActivityPolledAt: UInt64 = 0
 	private var tapeRuntimeDiagnostics = ZXTapeRuntimeDiagnostics()
 	private var pendingInputEvents: [ZXInputEvent] = []
 
@@ -226,9 +227,13 @@ public final class ZXSpectrum {
 // The T-states a tape trap takes in place of the ROM routine.
 //
 	private static let fastTapeLoadTrapCycles = 64
-	private static let tapeReadActivityScorePerRead = 8
-	private static let tapeReadActivityDecayPerPoll = 3
-	private static let tapeReadActivityStartThreshold = 64
+// How the tape tells a loader from other reads of the ULA's port: each
+// read scores 128 and each T-state takes 1 away, so a loader, reading
+// every 60 T-states or so, starts the tape within about 30 reads. The
+// ROM's keyboard scan, 8 reads once a frame, never reaches it.
+//
+	private static let tapeReadActivityScorePerRead = 128
+	private static let tapeReadActivityStartThreshold = 2_048
 	private static let romUpperBoundExclusive: UInt16 = 0x4000
 	private static let ramLowerBoundInclusive: UInt16 = 0x4000
 
@@ -443,6 +448,12 @@ public final class ZXSpectrum {
 ///
 	public var remainingTapeBlocks: Int {
 		tapeDeck.remainingBlocks
+	}
+
+/// Whether the tape is moving.
+///
+	public var isTapePlaying: Bool {
+		tapePlaybackActive
 	}
 
 /// What the tape traps have done.
@@ -918,22 +929,17 @@ extension ZXSpectrum {
 	}
 
 // Scores how much the CPU seems to be reading the tape since the last poll:
-// ULA port reads and MIC or the beeper being on add, quiet polls take away.
+// reads of the ULA's port add, and the T-states since take away.
+//
+// MIC and the beeper aren't counted: the ROM's key click sets both, which
+// started the tape while LOAD was still being typed.
 //
 	private func pollTapeReadActivity() {
 		let ulaReads = machine.bus.ulaReadCount
 		machine.bus.ulaReadCount = 0
-
-		if ulaReads > 0 {
-			tapeReadActivityScore += ulaReads * Self.tapeReadActivityScorePerRead
-		}
-		else {
-			tapeReadActivityScore = max(0, tapeReadActivityScore - Self.tapeReadActivityDecayPerPoll)
-		}
-
-		if machine.bus.micHigh || machine.bus.sound.beeperHigh {
-			tapeReadActivityScore += Self.tapeReadActivityScorePerRead
-		}
+		let elapsed = Int(clamping: totalCycles &- tapeReadActivityPolledAt)
+		tapeReadActivityPolledAt = totalCycles
+		tapeReadActivityScore = max(0, tapeReadActivityScore - elapsed) &+ ulaReads &* Self.tapeReadActivityScorePerRead
 	}
 
 // Loads the deck's current block into the machine's tape player, if the

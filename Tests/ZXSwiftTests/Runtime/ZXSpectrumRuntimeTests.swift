@@ -1086,7 +1086,7 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertEqual(machine.ports.read(0x00FE) & 0x40, 0x00)
 	}
 
-	func testSpectrumPauseBlockForcesEarLow() throws {
+	func testSpectrumPauseBlockDropsEarLowAfterOneMillisecond() throws {
 		let provider = StaticROMProvider(roms: [
 			.spectrum48K: Data(repeating: 0x00, count: 16 * 1024)
 		])
@@ -1108,7 +1108,12 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			)
 		)
 
+		// A high line stays high for the pause's first millisecond, so a
+		// loader sees the end of the pulse before it, then drops low.
+		//
 		_ = try machine.step(cycleBudget: 32)
+		XCTAssertEqual(machine.ports.read(0x00FE) & 0x40, 0x40)
+		_ = try machine.step(cycleBudget: 3_500)
 		XCTAssertEqual(machine.ports.read(0x00FE) & 0x40, 0x00)
 	}
 
@@ -1433,6 +1438,62 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertEqual(observedEarStates, [0x00, 0x40])
 		XCTAssertEqual(machine.remainingTapeBlocks, 1)
 		XCTAssertEqual(machine.tapeDiagnostics.fastLoadTrapHits, 0)
+	}
+
+	func testROMLoadsStandardBlocksAtSignalLevel() throws {
+		// The ROM times each bit's second pulse up to the edge after it, so
+		// the last bit needs an edge at the end of the block, whichever way
+		// the line was left.
+		//
+		for (flag, payload) in [(UInt8(0x00), Data([0x00, 0x42, 0x41, 0x53, 0x45])), (0xFF, Data([0x01, 0x02, 0x03]))] {
+			let machine = try ZXSpectrum(model: .spectrum48K)
+			machine.fastTapeTrapPolicy = .disabled
+			try machine.insertTape(data: makeTzxImage(blocks: [
+				makeTzxStandardSpeedBlock(flag: flag, payload: payload, pauseMilliseconds: 1_000)
+			]))
+
+			// LD-BYTES, returning to a HALT at 8000.
+			//
+			machine.memory.write(0x8000, 0x76)
+			machine.memory.write(0x8FFE, 0x00)
+			machine.memory.write(0x8FFF, 0x80)
+			machine.cpu.install(
+				.init(
+					programCounter: 0x0556,
+					stackPointer: 0x8FFE,
+					expectedFlag: flag,
+					destinationAddress: 0xA000,
+					requestedLength: UInt16(payload.count),
+					carrySet: true
+				)
+			)
+			while machine.cpu.pc != 0x8000 && machine.totalCycles < 50_000_000 {
+				_ = try machine.step(cycleBudget: 1_000)
+			}
+
+			XCTAssertEqual(machine.cpu.pc, 0x8000)
+			XCTAssertEqual(machine.cpu.f & 0x01, 0x01, "LD-BYTES reports the block loaded")
+			XCTAssertEqual((0..<payload.count).map { machine.memory.read(0xA000 + UInt16($0)) }, Array(payload))
+		}
+	}
+
+	func testKeyClicksDontStartTheTape() throws {
+		// The ROM's key click sets MIC and the beeper while LOAD is typed: the
+		// tape must wait for the loader, or it misses the header.
+		//
+		let machine = try ZXSpectrum(model: .spectrum48K)
+		machine.fastTapeTrapPolicy = .disabled
+		try machine.insertTape(data: makeTzxImage(blocks: [
+			makeTzxStandardSpeedBlock(flag: 0x00, payload: Data(repeating: 0x20, count: 17), pauseMilliseconds: 1_000)
+		]))
+		_ = try machine.step(cycleBudget: 3_500_000)
+		for _ in 0..<10 {
+			machine.keyDown(.l)
+			_ = try machine.step(cycleBudget: 140_000)
+			machine.keyUp(.l)
+			_ = try machine.step(cycleBudget: 140_000)
+		}
+		XCTAssertFalse(machine.isTapePlaying)
 	}
 
 	func testSpectrumSignalPlaybackStartsFromULAReadActivityWithoutTrapPC() throws {

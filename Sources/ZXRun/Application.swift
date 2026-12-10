@@ -207,32 +207,32 @@ struct ZXRun: AsyncParsableCommand {
 		}
 
 		if let rom {
-			guard FileManager.default.fileExists(atPath: rom.path()) else {
-				throw ValidationError("ROM file does not exist: \(rom.path())")
+			guard FileManager.default.fileExists(atPath: rom.path(percentEncoded: false)) else {
+				throw ValidationError("ROM file does not exist: \(rom.path(percentEncoded: false))")
 			}
 		}
 
 		if let tap {
-			guard FileManager.default.fileExists(atPath: tap.path()) else {
-				throw ValidationError("Tape file does not exist: \(tap.path())")
+			guard FileManager.default.fileExists(atPath: tap.path(percentEncoded: false)) else {
+				throw ValidationError("Tape file does not exist: \(tap.path(percentEncoded: false))")
 			}
 		}
 
 		if let loadSnapshot {
-			guard FileManager.default.fileExists(atPath: loadSnapshot.path()) else {
-				throw ValidationError("Snapshot file does not exist: \(loadSnapshot.path())")
+			guard FileManager.default.fileExists(atPath: loadSnapshot.path(percentEncoded: false)) else {
+				throw ValidationError("Snapshot file does not exist: \(loadSnapshot.path(percentEncoded: false))")
 			}
 		}
 
 		if let playback {
-			guard FileManager.default.fileExists(atPath: playback.path()) else {
-				throw ValidationError("Recording file does not exist: \(playback.path())")
+			guard FileManager.default.fileExists(atPath: playback.path(percentEncoded: false)) else {
+				throw ValidationError("Recording file does not exist: \(playback.path(percentEncoded: false))")
 			}
 		}
 
 		if let inputMovie {
-			guard FileManager.default.fileExists(atPath: inputMovie.path()) else {
-				throw ValidationError("Input movie file does not exist: \(inputMovie.path())")
+			guard FileManager.default.fileExists(atPath: inputMovie.path(percentEncoded: false)) else {
+				throw ValidationError("Input movie file does not exist: \(inputMovie.path(percentEncoded: false))")
 			}
 		}
 
@@ -483,13 +483,13 @@ struct ZXRun: AsyncParsableCommand {
 				return
 			}
 			try inputMovieRecorder.write()
-			print("Recorded input movie to \(inputMovieRecorder.outputURL.path()).")
+			print("Recorded input movie to \(inputMovieRecorder.outputURL.path(percentEncoded: false)).")
 		}
 
 		print("ZXRun interactive mode")
 		print("Model: \(selectedModel.displayName)")
 		if let recordInputMovie {
-			print("Recording input movie: \(recordInputMovie.path())")
+			print("Recording input movie: \(recordInputMovie.path(percentEncoded: false))")
 		}
 		print("Type `help` for commands, `quit` to exit.")
 		printStatus(machine: machine)
@@ -692,7 +692,7 @@ struct ZXRun: AsyncParsableCommand {
 							throw ValidationError("No frame available to save.")
 						}
 						try writeFrame(frame, to: outputURL)
-						print("Saved frame to \(outputURL.path()).")
+						print("Saved frame to \(outputURL.path(percentEncoded: false)).")
 
 					case "loaddisk", "disk-load":
 						guard tokens.count >= 2 else {
@@ -701,7 +701,7 @@ struct ZXRun: AsyncParsableCommand {
 						let inputURL = URL(fileURLWithPath: tokens[1])
 						let drive = tokens.count >= 3 && tokens[2].lowercased() == "b" ? 1 : 0
 						try machine.insertDisk(data: Data(contentsOf: inputURL), drive: drive)
-						print("Loaded disk: \(inputURL.path()) into drive \(drive == 0 ? "A" : "B").")
+						print("Loaded disk: \(inputURL.path(percentEncoded: false)) into drive \(drive == 0 ? "A" : "B").")
 
 					case "loadtap", "tap-load":
 						guard tokens.count >= 2 else {
@@ -710,7 +710,7 @@ struct ZXRun: AsyncParsableCommand {
 						let inputURL = URL(fileURLWithPath: tokens[1])
 						let tapeData = try Data(contentsOf: inputURL)
 						try machine.insertTape(data: tapeData)
-						print("Loaded tape: \(inputURL.path()) (\(machine.remainingTapeBlocks) block(s)).")
+						print("Loaded tape: \(inputURL.path(percentEncoded: false)) (\(machine.remainingTapeBlocks) block(s)).")
 
 					case "savetap", "tap-save":
 						guard tokens.count >= 2 else {
@@ -721,7 +721,7 @@ struct ZXRun: AsyncParsableCommand {
 							throw ValidationError("No tape data available to write.")
 						}
 						try tapeData.write(to: outputURL, options: .atomic)
-						print("Saved tape image to \(outputURL.path()).")
+						print("Saved tape image to \(outputURL.path(percentEncoded: false)).")
 
 					case "savesnapshot", "snap-save":
 						guard tokens.count >= 2 else {
@@ -729,7 +729,7 @@ struct ZXRun: AsyncParsableCommand {
 						}
 						let outputURL = URL(fileURLWithPath: tokens[1])
 						try writeSnapshot(machine.makeSnapshot(), to: outputURL)
-						print("Saved snapshot to \(outputURL.path()).")
+						print("Saved snapshot to \(outputURL.path(percentEncoded: false)).")
 
 					case "loadsnapshot", "snap-load":
 						guard tokens.count >= 2 else {
@@ -737,7 +737,7 @@ struct ZXRun: AsyncParsableCommand {
 						}
 						let inputURL = URL(fileURLWithPath: tokens[1])
 						try loadSnapshot(from: inputURL, into: machine)
-						print("Loaded snapshot from \(inputURL.path()).")
+						print("Loaded snapshot from \(inputURL.path(percentEncoded: false)).")
 
 					case "hash":
 						print("CheckpointHash:\(checkpointHashString(for: machine))")
@@ -1444,7 +1444,7 @@ struct ZXRun: AsyncParsableCommand {
 			return try decoder.decode(ZXSpectrum.Snapshot.self, from: data)
 		}
 		catch {
-			throw ValidationError("Failed to decode snapshot at \(url.path()): \(error)")
+			throw ValidationError("Failed to decode snapshot at \(url.path(percentEncoded: false)): \(error)")
 		}
 	}
 
@@ -1465,7 +1465,7 @@ struct ZXRun: AsyncParsableCommand {
 			data = try encoder.encode(snapshot)
 		}
 		catch {
-			throw ValidationError("Failed to encode snapshot for \(url.path()): \(error)")
+			throw ValidationError("Failed to encode snapshot for \(url.path(percentEncoded: false)): \(error)")
 		}
 		try data.write(to: url, options: .atomic)
 	}
@@ -1677,10 +1677,10 @@ struct ZXRun: AsyncParsableCommand {
 			movie = try decoder.decode(InputMovieFile.self, from: data)
 		}
 		catch {
-			throw ValidationError("Failed to decode input movie at \(inputMovie.path()): \(error)")
+			throw ValidationError("Failed to decode input movie at \(inputMovie.path(percentEncoded: false)): \(error)")
 		}
 
-		return try buildInputMovieReplay(movie, sourcePath: inputMovie.path())
+		return try buildInputMovieReplay(movie, sourcePath: inputMovie.path(percentEncoded: false))
 	}
 
 // Checks a movie's events and groups them by frame.
@@ -1994,7 +1994,7 @@ struct ZXRun: AsyncParsableCommand {
 				r.pc, r.sp, r.af, r.bc, r.de, r.hl, r.ix, r.iy
 			)
 		)
-		print("cycles:\(machine.totalCycles)  border:\(machine.borderColor)  tapeBlocks:\(machine.remainingTapeBlocks)")
+		print("cycles:\(machine.totalCycles)  border:\(machine.borderColor)  tapeBlocks:\(machine.remainingTapeBlocks)  tapePlaying:\(machine.isTapePlaying)")
 		print("IM:\(iMode) IFF1:\(iff1) IFF2:\(iff2) halted:\(halted)")
 		let tape = machine.tapeDiagnostics
 		print(

@@ -262,7 +262,13 @@ public struct ZXTapePlayer: Equatable, Sendable {
 ///
 		case signalEvent(index: Int)
 
-/// In the pause after the block.
+/// The first millisecond of the pause after the block, with the line still
+/// high from the block's last pulse. It drops low at the end, an edge a
+/// loader needs to time that pulse.
+///
+		case pauseHigh(remainingCycles: Int)
+
+/// In the pause after the block, with the line low.
 ///
 		case pause(remainingCycles: Int)
 
@@ -496,12 +502,19 @@ extension ZXTapePlayer {
 				return pulses.indices.contains(index) ? pulses[index] : 0
 			case (.signalEvent(let index), .events(let events)):
 				return events.indices.contains(index) ? events[index].cycles : 0
+			case (.pauseHigh(let remainingCycles), _):
+				return min(max(remainingCycles, 0), Self.pauseHighCycles)
 			case (.pause(let remainingCycles), _):
 				return max(remainingCycles, 0)
 			default:
 				return 0
 		}
 	}
+
+// How long a pause keeps the line high, if the block's last pulse left it
+// high: 1 ms, as the TZX format has it.
+//
+	private static let pauseHighCycles = 3_500
 
 // The phase the loaded block starts in.
 //
@@ -621,6 +634,10 @@ extension ZXTapePlayer {
 			case (.signalEvent(let index), .events(let events)):
 				phase = index + 1 < events.count ? .signalEvent(index: index + 1) : phaseAfterBody()
 
+			case (.pauseHigh(let remainingCycles), _):
+				let remaining = remainingCycles - Self.pauseHighCycles
+				phase = remaining > 0 ? .pause(remainingCycles: remaining) : .completed
+
 			case (.pause, _):
 				phase = .completed
 
@@ -634,7 +651,9 @@ extension ZXTapePlayer {
 		}
 	}
 
-// The pause after the block, or the end if it has none.
+// The pause after the block, or the end if it has none. The line stays
+// where the block's last pulse left it: if that is high, it drops low a
+// millisecond in, so a loader sees the end of that pulse.
 //
 // - Returns: The pause, or ``Phase/completed``.
 //
@@ -642,7 +661,7 @@ extension ZXTapePlayer {
 		guard let signal, signal.pauseCycles > 0 else {
 			return .completed
 		}
-		return .pause(remainingCycles: signal.pauseCycles)
+		return earHigh ? .pauseHigh(remainingCycles: signal.pauseCycles) : .pause(remainingCycles: signal.pauseCycles)
 	}
 
 // Sets the level for phases that set it as they start: direct recording
@@ -684,11 +703,11 @@ extension ZXTapePlayer {
 
 extension ZXTapePlayer.Phase {
 /// Whether the line flips at the end of this phase. Direct recordings,
-/// event sequences and pauses set the level at the start instead.
+/// event sequences and low pauses set the level at the start instead.
 ///
 	var togglesEar: Bool {
 		switch self {
-			case .dataPilot, .dataSyncFirst, .dataSyncSecond, .dataBit, .tone, .pulseSequence:
+			case .dataPilot, .dataSyncFirst, .dataSyncSecond, .dataBit, .tone, .pulseSequence, .pauseHigh:
 				true
 			case .idle, .pause, .completed, .directSample, .signalEvent:
 				false

@@ -632,6 +632,29 @@ struct ZXTapeTests {
 		#expect(player.cyclesUntilNextTransition() == 2_168)
 	}
 
+	@Test("A pause keeps the line where the last pulse left it, dropping a high line low 1 ms in", arguments: [false, true])
+	func pauseEdge(startsHigh: Bool) {
+		// Three pulses leave the line where it started flipped, so a block
+		// starting low ends high.
+		//
+		var player = ZXTapePlayer()
+		player.load(ZXTapeSignal(body: .tone(pulseCycles: 100, pulseCount: 3), pauseCycles: 10_000, initialEarHigh: startsHigh))
+		_ = player.advance(cycles: 300)
+		#expect(player.earHigh == !startsHigh, "The last pulse ends with an edge")
+		if startsHigh {
+			#expect(player.phase == .pause(remainingCycles: 10_000))
+		}
+		else {
+			#expect(player.cyclesUntilNextTransition() == 3_500)
+			_ = player.advance(cycles: 3_499)
+			#expect(player.earHigh)
+			_ = player.advance(cycles: 1)
+			#expect(!player.earHigh && player.phase == .pause(remainingCycles: 6_500))
+		}
+		let result = player.advance(cycles: 100_000)
+		#expect(result.blockCompleted && !result.earHigh)
+	}
+
 	@Test("A playing tape flips EAR inside a run, and the run stops when the block ends")
 	func machineEdges() {
 		var machine = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K))
