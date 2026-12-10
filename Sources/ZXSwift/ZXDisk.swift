@@ -7,12 +7,13 @@
 //
 
 import Foundation
+@_exported import UPD765
 
-// Disk images are parsed in ZXCore, on byte arrays. This adds files as
-// `Data`, for a desktop host.
+// Disk images are parsed in the UPD765 package, on byte arrays. This adds
+// files as `Data`, for a desktop host.
 //
 
-extension ZXDiskImage {
+extension DiskImage {
 /// Parses a `.dsk` file, standard or extended.
 ///
 /// - Parameters:

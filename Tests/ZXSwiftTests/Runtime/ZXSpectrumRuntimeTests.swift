@@ -1656,15 +1656,15 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 	}
 
 	func testPlus3SnapshotKeepsTheDisksAndOnlyThePlus3TakesThem() throws {
-		var disk = ZXDiskImage(cylinderCount: 40)
+		var disk = DiskImage(cylinderCount: 40)
 		disk.setTrack(
-			ZXDiskImage.Track(sectors: [ZXDiskImage.Sector(cylinder: 0, head: 0, record: 1, sizeCode: 2, data: [UInt8](repeating: 0x5A, count: 512))]),
+			DiskImage.Track(sectors: [DiskImage.Sector(cylinder: 0, head: 0, record: 1, sizeCode: 2, data: [UInt8](repeating: 0x5A, count: 512))]),
 			cylinder: 0,
 			side: 0
 		)
 		let machine = try ZXSpectrum(model: .spectrumPlus3, romProvider: BundleROMProvider())
 		try machine.insertDisk(disk)
-		try machine.insertDisk(ZXDiskImage(cylinderCount: 80, sideCount: 2), drive: 1)
+		try machine.insertDisk(DiskImage(cylinderCount: 80, sideCount: 2), drive: 1)
 		for _ in 0..<20 {
 			_ = try machine.stepHostFrame60Hz()
 		}

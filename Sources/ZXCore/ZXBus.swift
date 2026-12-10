@@ -7,6 +7,7 @@
 //
 
 import EmulatorKit
+import UPD765
 import Z80Core
 
 /// Everything the Spectrum's Z80 is wired to: memory, the ULA's port
@@ -63,9 +64,14 @@ public struct ZXBus: Z80Bus, Sendable {
 ///
 	public var beam = ZXBeam()
 
-/// The disk controller and its drives, on the +3.
+/// The disk controller and its drives, on the +3: drive A, its own
+/// single-sided 3-inch drive, and B, an external double-sided drive,
+/// unplugged until a disk is put in it.
 ///
-	public var disk: ZXDiskController?
+/// The controller's status register is port `2FFD` and its data register
+/// `3FFD`, and bit 3 of `1FFD` runs both drives' motors. It runs at 4 MHz.
+///
+	public var disk: UPD765?
 
 /// Initialize a new bus with the ROM in place and everything else as at
 /// power-on.
@@ -78,7 +84,15 @@ public struct ZXBus: Z80Bus, Sendable {
 		memory = ZXMemory(model: model, rom: rom)
 		contention = ZXContention(model: model)
 		sound = ZXSound(model: model)
-		disk = model.hasDiskDrive ? ZXDiskController(cpuClockHz: model.cpuClockHz) : nil
+		if model.hasDiskDrive {
+			disk = UPD765(
+				drives: [
+					FloppyDrive(isConnected: true, sideCount: 1, lastCylinder: 42),
+					FloppyDrive(isConnected: false, sideCount: 2, lastCylinder: 82),
+				],
+				cpuClockHz: model.cpuClockHz
+			)
+		}
 	}
 
 /// Puts the ports and memory back as at power-on, apart from the ROM.

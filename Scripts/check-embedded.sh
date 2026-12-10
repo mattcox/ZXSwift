@@ -18,6 +18,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 modules=(
 	"EmulatorKit:$root/EmulatorKit/Sources/EmulatorKit"
 	"AY38910:$root/AY38910/Sources/AY38910"
+	"UPD765:$root/UPD765/Sources/UPD765"
 	"Z80Core:$root/Z80/Sources/Z80Core"
 	# Z80Core is generic, so this specialises it for a flat-RAM bus: the
 	# size reported is the whole CPU's code.

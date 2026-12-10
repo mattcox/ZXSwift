@@ -499,7 +499,7 @@ public final class ZXSpectrum {
 /// ``ZXError/noDiskDrive(_:)`` if the model isn't a +3.
 ///
 	public func insertDisk(data: Data, drive: Int = 0) throws {
-		try insertDisk(ZXDiskImage(data: data), drive: drive)
+		try insertDisk(DiskImage(data: data), drive: drive)
 	}
 
 /// Puts a disk in one of the +3's drives.
@@ -511,7 +511,7 @@ public final class ZXSpectrum {
 ///
 /// - Throws: ``ZXError/noDiskDrive(_:)`` if the model isn't a +3.
 ///
-	public func insertDisk(_ disk: ZXDiskImage, drive: Int = 0) throws {
+	public func insertDisk(_ disk: DiskImage, drive: Int = 0) throws {
 		guard machine.bus.disk != nil else {
 			throw ZXError.noDiskDrive(model)
 		}
@@ -534,7 +534,7 @@ public final class ZXSpectrum {
 ///
 /// - Returns: The disk, or `nil` if the drive is empty or there is none.
 ///
-	public func disk(inDrive drive: Int = 0) -> ZXDiskImage? {
+	public func disk(inDrive drive: Int = 0) -> DiskImage? {
 		guard let drives = machine.bus.disk?.drives, drives.indices.contains(drive) else {
 			return nil
 		}
@@ -1353,7 +1353,7 @@ public extension ZXSpectrum {
 /// The disk controller and its drives, with their disks, on the +3. Absent
 /// in snapshots saved before the +3 was added.
 ///
-		let disk: ZXDiskController?
+		let disk: UPD765?
 
 /// The fraction of a sample the sample clock carries.
 ///

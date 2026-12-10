@@ -49,6 +49,9 @@ let package = Package(
 			from: Version(1, 4, 0)
 		),
 		.package(
+			path: "../UPD765"
+		),
+		.package(
 			path: "../Z80"
 		)
 	],
@@ -60,6 +63,7 @@ let package = Package(
 			dependencies: [
 				"AY38910",
 				"EmulatorKit",
+				"UPD765",
 				.product(name: "Z80Core", package: "Z80")
 			]
 		),
@@ -69,6 +73,7 @@ let package = Package(
 				"AY38910",
 				"ZXCore",
 				"EmulatorKit",
+				"UPD765",
 				.product(name: "Z80Core", package: "Z80")
 			],
 			resources: [
