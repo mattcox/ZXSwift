@@ -45,11 +45,11 @@ let package = Package(
 		),
 		.package(
 			url: "https://github.com/mattcox/AY38910",
-			branch: "main"
+			from: Version(0, 1, 0)
 		),
 		.package(
 			url: "https://github.com/mattcox/EmulatorKit",
-			branch: "main"
+			from: Version(0, 1, 0)
 		),
 		.package(
 			url: "https://github.com/apple/swift-argument-parser",
@@ -57,11 +57,11 @@ let package = Package(
 		),
 		.package(
 			url: "https://github.com/mattcox/UPD765",
-			branch: "main"
+			from: Version(0, 1, 0)
 		),
 		.package(
 			url: "https://github.com/mattcox/Z80",
-			branch: "main"
+			from: Version(0, 1, 0)
 		)
 	],
 	targets: [

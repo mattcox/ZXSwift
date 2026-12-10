@@ -74,7 +74,7 @@ ZXSwift is distributed using the [Swift Package Manager](https://swift.org/packa
 let package = Package(
     // . . .
     dependencies: [
-        .package(url: "https://github.com/mattcox/ZXSwift.git", branch: "main")
+        .package(url: "https://github.com/mattcox/ZXSwift.git", from: "0.1.0")
     ],
     // . . .
 )
