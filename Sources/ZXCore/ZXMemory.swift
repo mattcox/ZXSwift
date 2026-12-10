@@ -10,7 +10,7 @@ import EmulatorKit
 
 /// A Spectrum's ROM and RAM, as the CPU and the ULA see them.
 ///
-/// Everything is 16 KiB pages in a ``PagedMemory``, mapped into the four
+/// Everything is 16 KiB pages in a `PagedMemory`, mapped into the four
 /// 16 KiB slots of the address space:
 ///
 /// | Slot | Addresses     | 16K        | 48K        | 128K, +2, +2A, +3        |

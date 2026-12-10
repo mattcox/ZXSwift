@@ -62,6 +62,10 @@ ZXSwift is built from separate packages, each usable on its own:
 
 Within ZXSwift, `ZXCore` is the machine itself, with no Foundation, and builds in Embedded Swift. `ZXSwift` wraps it for desktop hosts, adding file formats, save states and the ROMs. `Scripts/check-embedded.sh` builds every core module in Embedded Swift for a 32-bit Arm target.
 
+## Documentation
+
+The documentation is at [mattcox.github.io/ZXSwift](https://mattcox.github.io/ZXSwift/).
+
 ## Installation
 
 ZXSwift is distributed using the [Swift Package Manager](https://swift.org/package-manager). To install it within another Swift package, add it as a dependency within your `Package.swift` manifest:

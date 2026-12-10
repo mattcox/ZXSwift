@@ -42,7 +42,7 @@ public struct ZXSnapshotFile: Sendable {
 ///
 	public let model: Model
 
-/// The Z80, with ``Z80CPU/cycles`` the T-state in the frame.
+/// The Z80, with `Z80CPU.cycles` the T-state in the frame.
 ///
 	public var cpu = Z80CPU()
 

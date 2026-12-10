@@ -741,7 +741,7 @@ public final class ZXSpectrum {
 /// - Returns: What the step did.
 ///
 /// - Throws: Nothing at present: a step can't fail, but
-/// ``ClockedMachine`` allows it to.
+/// `ClockedMachine` allows it to.
 ///
 	public func stepHostFrame60Hz() throws -> MachineStepResult {
 		let frame = hostFrames.nextFrame()

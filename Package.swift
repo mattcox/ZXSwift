@@ -38,6 +38,11 @@ let package = Package(
 		)
 	],
 	dependencies: [
+		// Builds the documentation, with `swift package generate-documentation`.
+		.package(
+			url: "https://github.com/swiftlang/swift-docc-plugin",
+			from: Version(1, 4, 0)
+		),
 		.package(
 			url: "https://github.com/mattcox/AY38910",
 			branch: "main"
