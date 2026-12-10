@@ -76,7 +76,7 @@ public struct ZXBeam: Sendable {
 ///     chunk.
 ///
 	public mutating func open(row: Int, screen: UnsafeBufferPointer<UInt8>, border: UInt8, flashInverted: Bool, startingAt startCycle: Int) {
-		self.row = ZXVideoRow(row: row, screen: screen, border: border, flashInverted: flashInverted)
+		self.row.capture(row: row, screen: screen, border: border, flashInverted: flashInverted)
 		self.startCycle = startCycle
 		isOpen = true
 		if let line = self.row.line {
@@ -96,6 +96,19 @@ public struct ZXBeam: Sendable {
 		isOpen = false
 		bitmapOffset = Self.noOffset
 		attributeOffset = Self.noOffset
+	}
+
+/// Draws the row into a picture, as ``ZXVideo/render(_:)`` does with
+/// ``row``, but from where the row is stored here, which saves copying its
+/// 112 bytes for each row.
+///
+/// - Parameters:
+///   - video: The picture.
+///
+	public mutating func draw(into video: inout ZXVideo) {
+		withUnsafePointer(to: &row) { row in
+			video.render(rowAt: row)
+		}
 	}
 
 /// Whether a write to an offset in the screen bank lands on the open row:

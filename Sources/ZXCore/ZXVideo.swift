@@ -111,8 +111,20 @@ public struct ZXVideo: Sendable {
 ///   - row: The row, as captured.
 ///
 	public mutating func render(_ row: ZXVideoRow) {
+		withUnsafePointer(to: row) { row in
+			render(rowAt: row)
+		}
+	}
+
+/// Draws a row into ``frame``, from where the row is stored: the same as
+/// ``render(_:)``, without copying the row to pass it.
+///
+/// - Parameters:
+///   - row: The row.
+///
+	public mutating func render(rowAt row: UnsafePointer<ZXVideoRow>) {
 		frame.pixels.withUnsafeMutableBufferPointer { pixels in
-			renderer.render(row, into: pixels)
+			renderer.render(rowAt: row, into: pixels)
 		}
 	}
 

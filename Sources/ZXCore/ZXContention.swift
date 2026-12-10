@@ -120,11 +120,12 @@ public struct ZXContention: Sendable {
 	@usableFromInline
 	let lineReciprocal: UInt32
 
-/// The delay at each T-state of the ULA's 8 T-state cycle, a byte each,
-/// the first in the lowest byte.
+/// The delay at each T-state of the ULA's 8 T-state cycle, 4 bits each,
+/// the first in the lowest bits. In 32 bits, which processors without
+/// 64-bit registers shift in one instruction.
 ///
 	@usableFromInline
-	let delays: UInt64
+	let delays: UInt32
 
 /// Whether the ULA delays I/O: not on the +2A and +3.
 ///
@@ -146,7 +147,7 @@ public struct ZXContention: Sendable {
 		cyclesPerLine = model.cyclesPerLine
 		contendedSpan = 192 * model.cyclesPerLine
 		lineReciprocal = UInt32(((1 << 24) + model.cyclesPerLine - 1) / model.cyclesPerLine)
-		delays = model.hasGateArray ? 0x0203_0405_0607_0001 : 0x0000_0102_0304_0506
+		delays = model.hasGateArray ? 0x2345_6701 : 0x0012_3456
 		delaysIO = !model.hasGateArray
 	}
 
@@ -170,7 +171,7 @@ public struct ZXContention: Sendable {
 		guard inLine < Self.contendedCyclesPerLine else {
 			return 0
 		}
-		return Int(truncatingIfNeeded: delays &>> UInt64(truncatingIfNeeded: (inLine & 7) &<< 3)) & 0xFF
+		return Int(truncatingIfNeeded: delays &>> UInt32(truncatingIfNeeded: (inLine & 7) &<< 2)) & 0x0F
 	}
 
 /// The extra T-states in an I/O cycle starting at `cycle`.

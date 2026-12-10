@@ -33,11 +33,11 @@ public struct ZXVideoRow: Sendable {
 
 /// The row of the frame, 0 at the top, below ``ZXScreen/height``.
 ///
-	public let row: Int
+	public private(set) var row: Int
 
 /// Whether FLASH cells showed ink as paper.
 ///
-	public let flashInverted: Bool
+	public private(set) var flashInverted: Bool
 
 /// The row's 32 bitmap bytes, then its 32 attribute bytes, for a row in the
 /// bitmap; zero for a row of border only.
@@ -60,21 +60,52 @@ public struct ZXVideoRow: Sendable {
 ///   - flashInverted: Whether FLASH cells show ink as paper.
 ///
 	public init(row: Int, screen: UnsafeBufferPointer<UInt8>, border: UInt8, flashInverted: Bool) {
+		self.row = row
+		self.flashInverted = flashInverted
+		capture(row: row, screen: screen, border: border, flashInverted: flashInverted)
+	}
+
+/// Captures a row in place of this one, from the screen memory and border
+/// as they are now. The same as making a new row, without copying one.
+///
+/// - Parameters:
+///   - row: The row of the frame, 0 at the top, below ``ZXScreen/height``.
+///   - screen: The 16 KiB RAM bank the ULA is showing.
+///   - border: The border colour, 0 to 7.
+///   - flashInverted: Whether FLASH cells show ink as paper.
+///
+	public mutating func capture(row: Int, screen: UnsafeBufferPointer<UInt8>, border: UInt8, flashInverted: Bool) {
 		precondition((0..<ZXScreen.height).contains(row), "Row \(row) is out of range")
 		self.row = row
 		self.flashInverted = flashInverted
-		let borderWord = UInt64(border) &* 0x0101_0101_0101_0101
+		let borderWord = Self.repeated(border)
 		borders = (borderWord, borderWord, borderWord, borderWord, borderWord)
 
 		guard let line else {
+			cells = (0, 0, 0, 0, 0, 0, 0, 0)
 			return
 		}
 		precondition(screen.count >= ZXScreen.screenByteCount, "The screen is too small")
+
 		let source = UnsafeRawPointer(screen.baseAddress!)
 		withUnsafeMutableBytes(of: &cells) { cells in
 			cells.baseAddress!.copyMemory(from: source + ZXScreen.bitmapOffset(ofLine: line), byteCount: 32)
 			(cells.baseAddress! + 32).copyMemory(from: source + ZXScreen.attributeOffset(ofLine: line), byteCount: 32)
 		}
+	}
+
+/// A byte repeated across a 64-bit word, made in 32 bits, which processors
+/// without 64-bit registers multiply in one instruction.
+///
+/// - Parameters:
+///   - byte: The byte.
+///
+/// - Returns: The word.
+///
+	@inlinable
+	static func repeated(_ byte: UInt8) -> UInt64 {
+		let half = UInt64(UInt32(byte) &* 0x0101_0101)
+		return half << 32 | half
 	}
 
 /// Whether the row is border all the way across, above or below the bitmap.
@@ -123,7 +154,7 @@ public struct ZXVideoRow: Sendable {
 ///
 	@inlinable
 	public var hasOneBorderColor: Bool {
-		let first = (borders.0 & 0xFF) &* 0x0101_0101_0101_0101
+		let first = Self.repeated(UInt8(truncatingIfNeeded: borders.0))
 		return borders.0 == first && borders.1 == first && borders.2 == first && borders.3 == first && borders.4 == first
 	}
 

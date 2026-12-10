@@ -51,6 +51,20 @@ public struct ZXRowRenderer: Sendable {
 ///     ``ZXScreen/height``, one byte each, starting on a 4-byte boundary.
 ///
 	public func render(_ row: ZXVideoRow, into pixels: UnsafeMutableBufferPointer<UInt8>) {
+		withUnsafePointer(to: row) { row in
+			render(rowAt: row, into: pixels)
+		}
+	}
+
+/// Draws a row into a frame, from where the row is stored: the same as
+/// ``render(_:into:)``, without copying the row to pass it.
+///
+/// - Parameters:
+///   - row: The row, as captured.
+///   - pixels: The frame's pixels, ``ZXScreen/width`` by
+///     ``ZXScreen/height``, one byte each, starting on a 4-byte boundary.
+///
+	public func render(rowAt row: UnsafePointer<ZXVideoRow>, into pixels: UnsafeMutableBufferPointer<UInt8>) {
 		precondition(pixels.count >= ZXScreen.width * ZXScreen.height, "The frame is too small")
 		precondition(Int(bitPattern: pixels.baseAddress) & 3 == 0, "The frame isn't word aligned")
 
@@ -58,13 +72,13 @@ public struct ZXRowRenderer: Sendable {
 		// and each byte of the bitmap 2.
 		//
 		let wordsPerRow = ZXScreen.width / 4
-		let start = row.row &* wordsPerRow
+		let start = row.pointee.row &* wordsPerRow
 		let words = UnsafeMutableRawPointer(pixels.baseAddress!).assumingMemoryBound(to: UInt32.self)
-		let isBorderOnly = row.isBorderOnly
-		if row.hasOneBorderColor {
+		let isBorderOnly = row.pointee.isBorderOnly
+		if row.pointee.hasOneBorderColor {
 			// The border as one colour, as almost every row has it.
 			//
-			let word = Self.fourPixels(row.border(atChunk: 0))
+			let word = Self.fourPixels(row.pointee.border(atChunk: 0))
 			if isBorderOnly {
 				for x in start..<(start &+ wordsPerRow) {
 					words[x] = word
@@ -83,7 +97,7 @@ public struct ZXRowRenderer: Sendable {
 			// Chunk by chunk, skipping the bitmap's.
 			//
 			let rightBorder = ZXVideoRow.leftBorderChunks &+ 32
-			withUnsafeBytes(of: row.borders) { borders in
+			withUnsafeBytes(of: row.pointee.borders) { borders in
 				for chunk in 0..<ZXVideoRow.chunkCount where isBorderOnly || chunk < ZXVideoRow.leftBorderChunks || chunk >= rightBorder {
 					let word = Self.fourPixels(borders[chunk])
 					words[start &+ chunk &* 2] = word
@@ -95,10 +109,10 @@ public struct ZXRowRenderer: Sendable {
 			}
 		}
 
-		let colorsOffset = row.flashInverted ? 512 : 0
+		let colorsOffset = row.pointee.flashInverted ? 512 : 0
 		nibbleMasks.withUnsafeBufferPointer { masks in
 			attributeColors.withUnsafeBufferPointer { colors in
-				withUnsafeBytes(of: row.cells) { cells in
+				withUnsafeBytes(of: row.pointee.cells) { cells in
 					var x = start &+ ZXVideoRow.leftBorderChunks &* 2
 					for column in 0..<32 {
 						let bits = cells[column]

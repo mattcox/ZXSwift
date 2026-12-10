@@ -310,7 +310,7 @@ public struct ZXMachine: Sendable {
 			rowHandler(bus.beam.row)
 		}
 		else {
-			video.render(bus.beam.row)
+			bus.beam.draw(into: &video)
 		}
 	}
 
