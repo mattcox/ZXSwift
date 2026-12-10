@@ -56,6 +56,12 @@ public struct ZXBus: Z80Bus, Sendable {
 ///
 	public var sound: ZXSound
 
+/// The row of the picture being drawn, which the bus keeps up to date with
+/// every change to the screen, the border, or which screen is shown, as it
+/// happens.
+///
+	public var beam = ZXBeam()
+
 /// Initialize a new bus with the ROM in place and everything else as at
 /// power-on.
 ///
@@ -80,6 +86,7 @@ public struct ZXBus: Z80Bus, Sendable {
 		earHigh = true
 		ulaReadCount = 0
 		sound.reset()
+		beam = ZXBeam()
 	}
 
 	@inline(__always)
@@ -90,6 +97,30 @@ public struct ZXBus: Z80Bus, Sendable {
 	@inline(__always)
 	public mutating func write(_ address: UInt16, _ value: UInt8, at cycle: Int) {
 		memory.write(address, value)
+
+		// Only a write to one of the open row's 64 bytes can reach the beam.
+		// The screen is always in contended memory, which the CPU has just
+		// asked about, so most writes are ruled out by that first.
+		//
+		if memory.isContended(address) && beam.holds(offset: Int(address & 0x3FFF)) {
+			writeToBeam(address, value, at: cycle)
+		}
+	}
+
+// Passes a write to the open row's bytes to the beam, if it is to the
+// screen bank. Kept out of line, so the test every write makes stays small.
+//
+// - Parameters:
+//   - address: The CPU address written.
+//   - value: The byte written.
+//   - cycle: The frame T-state of the write cycle, after any delay. The
+//     byte lands 3 T-states in.
+//
+	@inline(never)
+	private mutating func writeToBeam(_ address: UInt16, _ value: UInt8, at cycle: Int) {
+		if memory.pages.mappedPages[Int(address >> 14)] == memory.screenPage {
+			beam.write(value, atOffset: Int(address & 0x3FFF), at: cycle &+ 3)
+		}
 	}
 
 	@inline(__always)
@@ -154,7 +185,7 @@ public struct ZXBus: Z80Bus, Sendable {
 			value = floatingBus(at: cycle &+ ioWaitStates(port, at: cycle) &+ 3)
 		}
 		if port & 0x8002 == 0 && memory.model == .spectrum128k {
-			memory.writePagingRegister(value)
+			writePagingRegister(value, at: ioWriteCycle(port, at: cycle))
 		}
 		return value
 	}
@@ -193,9 +224,42 @@ public struct ZXBus: Z80Bus, Sendable {
 		return memory.pages.read(page: memory.screenPage, offset: offset)
 	}
 
+// The frame T-state at which an I/O cycle's write takes effect: 1 T-state
+// in, after any delay at its start.
+//
+// - Parameters:
+//   - port: The full 16-bit port address.
+//   - cycle: The frame T-state the I/O cycle starts on.
+//
+// - Returns: The frame T-state.
+//
+	private func ioWriteCycle(_ port: UInt16, at cycle: Int) -> Int {
+		let delay = memory.isContended(port) ? contention.delay(at: cycle) : 0
+		return cycle &+ delay &+ 1
+	}
+
+// Writes the 128K's paging register, and if that changes which screen the
+// ULA shows, has the beam take the rest of its row from the new one.
+//
+// - Parameters:
+//   - value: The value written to port `7FFD`.
+//   - cycle: The frame T-state the write takes effect.
+//
+	private mutating func writePagingRegister(_ value: UInt8, at cycle: Int) {
+		let screenPage = memory.screenPage
+		memory.writePagingRegister(value)
+		if memory.screenPage != screenPage {
+			let page = memory.screenPage
+			memory.pages.withBytes(ofPage: page) { screen in
+				beam.switchScreen(to: screen, at: cycle)
+			}
+		}
+	}
+
 	public mutating func output(_ port: UInt16, _ value: UInt8, at cycle: Int) {
 		if port & 0x0001 == 0 {
 			borderColor = value & 0x07
+			beam.setBorder(borderColor, at: ioWriteCycle(port, at: cycle))
 			micHigh = value & 0x08 != 0
 			sound.setBeeper(value & 0x10 != 0, at: cycle)
 		}
@@ -205,7 +269,7 @@ public struct ZXBus: Z80Bus, Sendable {
 		if port & 0x8002 == 0 {
 			// 7FFD: decoded from A15 and A1 low.
 			//
-			memory.writePagingRegister(value)
+			writePagingRegister(value, at: ioWriteCycle(port, at: cycle))
 		}
 		switch port & 0xC002 {
 			case 0xC000:

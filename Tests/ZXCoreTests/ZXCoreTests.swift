@@ -249,29 +249,80 @@ struct ZXMachineTests {
 		#expect(machine.bus.memory.read(0x7FFE) == 0x0C, "The return address pushed was after the HALT")
 	}
 
-	@Test("Each row is drawn from the screen and border as they are at its scanline")
+	@Test("Each row is drawn from the screen and border as the beam crosses it")
 	func rows() {
 		var machine = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K))
 		machine.bus.memory.write(0x4000, 0xAB) // the top-left 8 pixels
 		machine.bus.memory.write(0x5800, 0x47) // bright white on black
 		machine.bus.output(0x00FE, 0x02, at: 0)
 
-		// Row 100 is drawn at the end of scanline 132, T-state 29,792.
+		// The beam reaches row 101 at T-state 29,776, and row 102 has been
+		// captured 64 T-states before it reaches it at 30,000.
 		//
-		_ = machine.run(for: 29_800)
-		#expect(machine.video.nextRow == 101)
-		machine.bus.output(0x00FE, 0x05, at: machine.cycles)
+		_ = machine.run(for: 29_940)
+		#expect(machine.video.cycle(ofRow: 101) == 29_776 && machine.video.nextRow == 103)
+		let cycle = machine.cycles
+		machine.bus.output(0x00FE, 0x05, at: cycle)
 
 		let result = machine.run(for: Model.spectrum48K.cyclesPerFrame)
 		#expect(result.endedFrame && machine.frameCount == 1 && machine.cycles == 0)
-		#expect(29_800 + result.cycles == Model.spectrum48K.cyclesPerFrame)
+		#expect(cycle + result.cycles == Model.spectrum48K.cyclesPerFrame)
 
+		// Row 101 was crossed before the change; row 102 shows it all the way
+		// across.
+		//
 		let frame = machine.video.frame
 		let width = ZXScreen.width
-		#expect(frame.pixels[0] == 2 && frame.pixels[100 * width] == 2)
-		#expect(frame.pixels[101 * width] == 5 && frame.pixels.last == 5)
+		#expect(frame.pixels[0] == 2 && frame.pixels[101 * width + width - 1] == 2)
+		#expect(frame.pixels[102 * width] == 5 && frame.pixels.last == 5)
 		let topLeft = Array(frame.pixels[(32 * width + 32)..<(32 * width + 40)])
 		#expect(topLeft == [15, 8, 15, 8, 15, 8, 15, 15])
+	}
+
+	@Test("A change partway across a row shows from the chunk the beam hasn't reached: the border, the screen, and which screen is shown")
+	func changesPartwayAcrossARow() {
+		var machine = ZXMachine(model: .spectrum128k, rom: rom(.spectrum128k))
+
+		// Bank 7's screen is solid bright white; bank 5's is black.
+		//
+		machine.bus.memory.pages.load([UInt8](repeating: 0x7F, count: ZXMemory.pageSize), intoPage: 7)
+		machine.bus.memory.pages.load([UInt8](repeating: 0xFF, count: ZXScreen.bitmapByteCount), intoPage: 7)
+
+		// Row 40 is the bitmap's line 8, in its second row of attributes.
+		// The beam reaches each of its chunks 4 T-states after the last.
+		//
+		let start = machine.video.cycle(ofRow: 40)
+		machine.idle(for: start - 1 - machine.cycles)
+		#expect(machine.bus.beam.isOpen && machine.bus.beam.row.row == 40)
+
+		// The border goes red from chunk 6. A write lands 3 T-states into its
+		// cycle, and makes the cell it reaches before the beam does: column
+		// 2 (chunk 6) turns white, column 1 (chunk 5) stays black.
+		//
+		machine.bus.output(0x00FE, 0x02, at: start + 6 * 4 - 1)
+		machine.bus.write(0x5821, 0x38, at: start + 6 * 4 - 3)
+		machine.bus.write(0x5822, 0x38, at: start + 7 * 4 - 4)
+
+		// From chunk 20, the ULA shows bank 7. Port 3FFD decodes as 7FFD.
+		//
+		machine.bus.output(0x3FFD, 0x08, at: start + 20 * 4 - 1)
+		machine.idle(for: Model.spectrum128k.cyclesPerFrame - machine.cycles)
+		#expect(machine.frameCount == 1)
+
+		let width = ZXScreen.width
+		let pixels = machine.video.frame.pixels
+		func chunk(_ chunk: Int, ofRow row: Int) -> [UInt8] {
+			Array(pixels[(row * width + chunk * 8)..<(row * width + chunk * 8 + 8)])
+		}
+		let black = [UInt8](repeating: 0, count: 8)
+		let white = [UInt8](repeating: 7, count: 8)
+		let red = [UInt8](repeating: 2, count: 8)
+		let brightWhite = [UInt8](repeating: 15, count: 8)
+		#expect((0..<4).allSatisfy { chunk($0, ofRow: 40) == black } && (36..<40).allSatisfy { chunk($0, ofRow: 40) == red })
+		#expect(chunk(5, ofRow: 40) == black && chunk(6, ofRow: 40) == white && chunk(7, ofRow: 40) == black)
+		#expect(chunk(19, ofRow: 40) == black && (20..<36).allSatisfy { chunk($0, ofRow: 40) == brightWhite })
+		#expect(chunk(0, ofRow: 41) == red && chunk(4, ofRow: 41) == brightWhite)
+		#expect(chunk(39, ofRow: 39) == black && chunk(35, ofRow: 39) == black)
 	}
 
 	@Test("Rows handed to a row handler and rendered elsewhere make the same picture")
@@ -685,8 +736,9 @@ struct ZXSnapshotFileTests {
 		#expect(machine.cpu.pc == 0x6000 && machine.bus.borderColor == 2)
 		#expect(machine.bus.memory.read(0x4000) == 0xA5 && machine.bus.memory.read(0x8000) == 0x00)
 		let row = machine.video.nextRow
-		#expect(machine.video.cycle(ofRow: row) >= 30_000 && machine.video.cycle(ofRow: row - 1) < 30_000)
+		#expect(machine.video.captureCycle(ofRow: row) > 30_000 && machine.video.captureCycle(ofRow: row - 1) <= 30_000)
 		#expect(machine.nextEvent == .scanline)
+		#expect(machine.bus.beam.isOpen && machine.bus.beam.row.row == row - 1, "The row the beam is crossing is held")
 
 		try ZXSnapshotFile(bytes: szx(machine: 1, [("Z80R", szxRegisters(cycle: 10))])).apply(to: &machine)
 		#expect(machine.cycles == 10 && machine.cpu.interruptLine, "The interrupt is still raised")

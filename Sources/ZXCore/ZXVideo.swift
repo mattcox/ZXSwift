@@ -10,17 +10,21 @@ import EmulatorKit
 
 /// The ULA's picture, drawn a row at a time as the frame goes by.
 ///
-/// Each of the frame's 256 rows is drawn at the end of the scanline it
-/// shows, from the screen memory and border colour as they are then. So a
-/// program that changes the border or the screen part way down the frame
-/// changes only the rows below, as on a real Spectrum: border stripes from
-/// tape loading show up, and so does a split screen.
+/// Each of the frame's 256 rows is drawn as the beam crosses it, 8 pixels
+/// every 4 T-states, from the screen memory and border colour as they are
+/// at each moment. So a program that changes the border or the screen
+/// partway through the frame changes only what the beam hasn't reached,
+/// as on a real Spectrum: border stripes from tape loading show up, and so
+/// do a split screen and attributes rewritten just ahead of the beam for
+/// more colours in a cell.
 ///
-/// Drawing a row is two steps, which can be taken apart: capturing it
-/// (``captureNextRow(screen:border:flashInverted:)``), which has to happen
-/// when the row is due, and rendering it into pixels (``render(_:)``),
-/// which can happen any time after, or elsewhere with a ``ZXRowRenderer``
-/// of its own. ``drawNextRow(screen:border:flashInverted:)`` does both.
+/// Drawing a row is two steps, which can be taken apart: capturing it,
+/// which has to happen before the beam reaches it, after which a
+/// ``ZXBeam`` keeps it up to date until the beam has crossed it; and
+/// rendering it into pixels (``render(_:)``), which can happen any time
+/// after, or elsewhere with a ``ZXRowRenderer`` of its own. ``ZXMachine``
+/// does both as the frame goes by. ``drawNextRow(screen:border:flashInverted:)``
+/// does both at once, for a row nothing changes partway across.
 ///
 /// The frame is indexed: each pixel is one of the 16 colours in
 /// ``ZXScreen/palette``, 0 to 7 at normal brightness and 8 to 15 bright.
@@ -36,7 +40,8 @@ public struct ZXVideo: Sendable {
 ///
 	public var nextRow = 0
 
-/// The frame T-state at which row 0 is drawn: the end of its scanline.
+/// The frame T-state at which the beam reaches row 0's first chunk, at
+/// the left edge of the border.
 ///
 	public let firstRowCycle: Int
 
@@ -56,10 +61,14 @@ public struct ZXVideo: Sendable {
 	public init(model: Model) {
 		frame = IndexedFrame(width: ZXScreen.width, height: ZXScreen.height)
 		cyclesPerRow = model.cyclesPerLine
-		firstRowCycle = (model.firstScreenLine - ZXScreen.borderY + 1) * model.cyclesPerLine
+		// The beam reaches the bitmap's top left pixel 1 T-state after the
+		// ULA first delays the CPU, as in Fuse.
+		//
+		let topLeftPixelCycle = model.firstContendedCycle + 1
+		firstRowCycle = topLeftPixelCycle - ZXScreen.borderY * model.cyclesPerLine - ZXVideoRow.leftBorderChunks * ZXBeam.cyclesPerChunk
 	}
 
-/// The frame T-state at which `row` is drawn.
+/// The frame T-state at which the beam reaches `row`'s first chunk.
 ///
 /// - Parameters:
 ///   - row: The row, 0 at the top of the frame.
@@ -70,9 +79,22 @@ public struct ZXVideo: Sendable {
 		firstRowCycle &+ row &* cyclesPerRow
 	}
 
+/// The frame T-state at which `row` is captured: as the beam finishes the
+/// row above, early enough that no instruction can run on past the row's
+/// start before it is captured. Changes between the two reach every chunk.
+///
+/// - Parameters:
+///   - row: The row, 0 at the top of the frame.
+///
+/// - Returns: The frame T-state.
+///
+	public func captureCycle(ofRow row: Int) -> Int {
+		cycle(ofRow: row) &- (cyclesPerRow &- ZXBeam.cyclesToCrossRow)
+	}
+
 /// Captures ``nextRow`` from the screen memory and border as they are now,
-/// and moves on to the one below. Call it when the row is due, at
-/// ``cycle(ofRow:)``.
+/// and moves on to the one below. Call it before the beam reaches the row,
+/// at ``captureCycle(ofRow:)``.
 ///
 /// - Parameters:
 ///   - screen: The 16 KiB RAM bank the ULA is showing.
@@ -108,19 +130,5 @@ public struct ZXVideo: Sendable {
 ///
 	public mutating func drawNextRow(screen: UnsafeBufferPointer<UInt8>, border: UInt8, flashInverted: Bool) {
 		render(captureNextRow(screen: screen, border: border, flashInverted: flashInverted))
-	}
-}
-
-extension Model {
-/// The scanline that shows the bitmap's first row. The 64 lines above it
-/// (63 on the 128K) are top border and vertical retrace.
-///
-	public var firstScreenLine: Int {
-		switch self {
-			case .spectrum16K, .spectrum48K:
-				64
-			case .spectrum128k:
-				63
-		}
 	}
 }

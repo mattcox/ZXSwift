@@ -6,23 +6,34 @@
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
-/// One row of the picture as the ULA saw it when the row was due: enough to
-/// draw it later, anywhere, exactly as it would have been drawn then.
+/// One row of the picture as the ULA drew it: enough to draw it later,
+/// anywhere, exactly as it was drawn then.
 ///
-/// A row has to be captured at its own T-state, because a program can
-/// change the screen or the border at any moment and the rows below show
-/// it. Drawing it into pixels can happen any time after, on any thread or
+/// The ULA draws a row as the beam crosses it, in 40 chunks of 8 pixels:
+/// 4 of left border, 32 cells of the bitmap, then 4 of right border. Each
+/// chunk shows the screen and border as they were when the beam reached
+/// it, so a program can change a row partway across: border stripes from a
+/// tape loader land mid-row, and an attribute written just ahead of the
+/// beam shows on the row being drawn. ``ZXMachine`` captures each row before
+/// the beam reaches it, then brings each chunk up to date with the changes
+/// that reach it in time.
+///
+/// Drawing a row into pixels can happen any time after, on any thread or
 /// processor, with a ``ZXRowRenderer``. The row holds its bytes inline:
 /// capturing one allocates nothing, and it can be copied as plain memory.
 ///
 public struct ZXVideoRow: Sendable {
+/// The chunks of 8 pixels across a row, border included.
+///
+	public static let chunkCount = ZXScreen.width / 8
+
+/// The chunks of left border, before the bitmap's first cell.
+///
+	public static let leftBorderChunks = ZXScreen.borderX / 8
+
 /// The row of the frame, 0 at the top, below ``ZXScreen/height``.
 ///
 	public let row: Int
-
-/// The border colour, 0 to 7.
-///
-	public let border: UInt8
 
 /// Whether FLASH cells showed ink as paper.
 ///
@@ -33,6 +44,12 @@ public struct ZXVideoRow: Sendable {
 ///
 	@usableFromInline
 	var cells: (UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64) = (0, 0, 0, 0, 0, 0, 0, 0)
+
+/// The border colour of each chunk, one byte each. Chunks in the bitmap
+/// hold the colour too, but don't show it.
+///
+	@usableFromInline
+	var borders: (UInt64, UInt64, UInt64, UInt64, UInt64) = (0, 0, 0, 0, 0)
 
 /// Captures a row from the screen memory and border as they are now.
 ///
@@ -45,27 +62,94 @@ public struct ZXVideoRow: Sendable {
 	public init(row: Int, screen: UnsafeBufferPointer<UInt8>, border: UInt8, flashInverted: Bool) {
 		precondition((0..<ZXScreen.height).contains(row), "Row \(row) is out of range")
 		self.row = row
-		self.border = border
 		self.flashInverted = flashInverted
+		let borderWord = UInt64(border) &* 0x0101_0101_0101_0101
+		borders = (borderWord, borderWord, borderWord, borderWord, borderWord)
 
-		let y = row &- ZXScreen.borderY
-		guard (0..<ZXScreen.activeHeight).contains(y) else {
+		guard let line else {
 			return
 		}
 		precondition(screen.count >= ZXScreen.screenByteCount, "The screen is too small")
-
-		let bitmapRow = ZXScreen.bitmapOffset(ofLine: y)
-		let attributeRow = ZXScreen.attributeOffset(ofLine: y)
 		let source = UnsafeRawPointer(screen.baseAddress!)
 		withUnsafeMutableBytes(of: &cells) { cells in
-			cells.baseAddress!.copyMemory(from: source + bitmapRow, byteCount: 32)
-			(cells.baseAddress! + 32).copyMemory(from: source + attributeRow, byteCount: 32)
+			cells.baseAddress!.copyMemory(from: source + ZXScreen.bitmapOffset(ofLine: line), byteCount: 32)
+			(cells.baseAddress! + 32).copyMemory(from: source + ZXScreen.attributeOffset(ofLine: line), byteCount: 32)
 		}
 	}
 
 /// Whether the row is border all the way across, above or below the bitmap.
 ///
 	public var isBorderOnly: Bool {
-		!(0..<ZXScreen.activeHeight).contains(row &- ZXScreen.borderY)
+		line == nil
+	}
+
+/// The line of the bitmap the row shows, 0 to 191, or `nil` for a row of
+/// border only.
+///
+	public var line: Int? {
+		let line = row &- ZXScreen.borderY
+		return (0..<ZXScreen.activeHeight).contains(line) ? line : nil
+	}
+
+/// The border colour of a chunk.
+///
+/// - Parameters:
+///   - chunk: The chunk, 0 to 39 from the left.
+///
+/// - Returns: The colour, 0 to 7.
+///
+	@inlinable
+	public func border(atChunk chunk: Int) -> UInt8 {
+		precondition((0..<Self.chunkCount).contains(chunk), "Chunk \(chunk) is out of range")
+		return withUnsafeBytes(of: borders) { $0[chunk] }
+	}
+
+/// A bitmap or attribute byte of the row.
+///
+/// - Parameters:
+///   - index: The byte: 0 to 31 for the bitmap, 32 to 63 for the
+///     attributes, by column.
+///
+/// - Returns: The byte.
+///
+	@inlinable
+	public func cell(_ index: Int) -> UInt8 {
+		precondition((0..<64).contains(index), "Cell byte \(index) is out of range")
+		return withUnsafeBytes(of: cells) { $0[index] }
+	}
+
+/// Whether every chunk has the same border colour: the row's border
+/// didn't change as the beam crossed it.
+///
+	@inlinable
+	public var hasOneBorderColor: Bool {
+		let first = (borders.0 & 0xFF) &* 0x0101_0101_0101_0101
+		return borders.0 == first && borders.1 == first && borders.2 == first && borders.3 == first && borders.4 == first
+	}
+
+/// Sets the border colour from a chunk to the right edge.
+///
+/// - Parameters:
+///   - color: The colour, 0 to 7.
+///   - chunk: The first chunk to change, 0 to 39.
+///
+	public mutating func setBorder(_ color: UInt8, fromChunk chunk: Int) {
+		withUnsafeMutableBytes(of: &borders) { borders in
+			for index in chunk..<Self.chunkCount {
+				borders[index] = color
+			}
+		}
+	}
+
+/// Sets a bitmap or attribute byte of the row.
+///
+/// - Parameters:
+///   - value: The byte.
+///   - index: The byte: 0 to 31 for the bitmap, 32 to 63 for the
+///     attributes, by column.
+///
+	public mutating func setCell(_ value: UInt8, at index: Int) {
+		precondition((0..<64).contains(index), "Cell byte \(index) is out of range")
+		withUnsafeMutableBytes(of: &cells) { $0[index] = value }
 	}
 }

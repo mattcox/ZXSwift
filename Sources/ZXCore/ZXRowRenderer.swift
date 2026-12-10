@@ -54,34 +54,52 @@ public struct ZXRowRenderer: Sendable {
 		precondition(pixels.count >= ZXScreen.width * ZXScreen.height, "The frame is too small")
 		precondition(Int(bitPattern: pixels.baseAddress) & 3 == 0, "The frame isn't word aligned")
 
-		// Four pixels at a time: a row is 80 words, each border 8, and each
-		// byte of the bitmap two.
+		// Four pixels at a time: a row is 80 words, each chunk of border 2,
+		// and each byte of the bitmap 2.
 		//
 		let wordsPerRow = ZXScreen.width / 4
-		let borderWords = ZXScreen.borderX / 4
 		let start = row.row &* wordsPerRow
-		let borderWord = Self.fourPixels(row.border)
 		let words = UnsafeMutableRawPointer(pixels.baseAddress!).assumingMemoryBound(to: UInt32.self)
-
-		guard !row.isBorderOnly else {
-			for x in start..<(start &+ wordsPerRow) {
-				words[x] = borderWord
+		let isBorderOnly = row.isBorderOnly
+		if row.hasOneBorderColor {
+			// The border as one colour, as almost every row has it.
+			//
+			let word = Self.fourPixels(row.border(atChunk: 0))
+			if isBorderOnly {
+				for x in start..<(start &+ wordsPerRow) {
+					words[x] = word
+				}
+				return
 			}
-			return
+			let borderWords = ZXVideoRow.leftBorderChunks &* 2
+			for x in start..<(start &+ borderWords) {
+				words[x] = word
+			}
+			for x in (start &+ wordsPerRow &- borderWords)..<(start &+ wordsPerRow) {
+				words[x] = word
+			}
 		}
-
-		for x in start..<(start &+ borderWords) {
-			words[x] = borderWord
-		}
-		for x in (start &+ wordsPerRow &- borderWords)..<(start &+ wordsPerRow) {
-			words[x] = borderWord
+		else {
+			// Chunk by chunk, skipping the bitmap's.
+			//
+			let rightBorder = ZXVideoRow.leftBorderChunks &+ 32
+			withUnsafeBytes(of: row.borders) { borders in
+				for chunk in 0..<ZXVideoRow.chunkCount where isBorderOnly || chunk < ZXVideoRow.leftBorderChunks || chunk >= rightBorder {
+					let word = Self.fourPixels(borders[chunk])
+					words[start &+ chunk &* 2] = word
+					words[start &+ chunk &* 2 &+ 1] = word
+				}
+			}
+			if isBorderOnly {
+				return
+			}
 		}
 
 		let colorsOffset = row.flashInverted ? 512 : 0
 		nibbleMasks.withUnsafeBufferPointer { masks in
 			attributeColors.withUnsafeBufferPointer { colors in
 				withUnsafeBytes(of: row.cells) { cells in
-					var x = start &+ borderWords
+					var x = start &+ ZXVideoRow.leftBorderChunks &* 2
 					for column in 0..<32 {
 						let bits = cells[column]
 						let colorIndex = colorsOffset &+ Int(cells[32 &+ column]) &* 2

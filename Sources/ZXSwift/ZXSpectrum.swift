@@ -1402,6 +1402,7 @@ extension ZXSpectrum: SnapshotCodableMachine {
 		restored.restoreEvents(next: nextEvent, at: hardware.nextEventCycle)
 		restored.video.frame.pixels = Array(hardware.videoFrame)
 		restored.video.nextRow = hardware.videoNextRow
+		restored.resumeRow()
 		machine = restored
 
 		totalCycles = snapshot.totalCycles

@@ -1,4 +1,4 @@
 # Host-frame milestones for Fixtures/Movies/boot_j.movie.json on model 48k
-30:9A97DD1770D313FD
+30:2627117EF62412FD
 60:8D4A1A7139C73B3D
 120:2698413E2FE3657D

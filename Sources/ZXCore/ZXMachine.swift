@@ -17,10 +17,11 @@ import Z80Core
 ///   interrupt at the end of the next instruction if interrupts are enabled.
 /// - **Interrupt end** (T-state 32, or 36 on the 128K): the ULA drops INT. An
 ///   interrupt not taken by then is missed, as on the real machine.
-/// - **Scanline**: at the end of each scanline the picture shows, the ULA
-///   draws that row of ``video``'s frame, or captures it for
-///   ``rowHandler``.
-/// - **Frame end**: the frame is finished, the sound catches up, and the
+/// - **Scanline**: as the beam finishes each row the picture shows, the ULA
+///   draws it into ``video``'s frame or hands it to ``rowHandler``, and
+///   captures the row below, ahead of the beam. The bus keeps the row up
+///   to date with the changes the beam reaches in time.
+/// - **Frame end**: the last row is finished, the sound catches up, and the
 ///   CPU's T-state count starts again at 0 for the next frame. Runs stop here,
 ///   so the host can take the frame before the next one draws over it.
 ///
@@ -52,8 +53,8 @@ public struct ZXMachine: Sendable {
 ///
 	public var video: ZXVideo
 
-/// Where each row of the picture goes, captured when it is due, instead of
-/// being drawn into ``video``'s frame.
+/// Where each row of the picture goes, once the beam has crossed it, instead
+/// of being drawn into ``video``'s frame.
 ///
 /// `nil`, the default, draws every row at once. A host that draws rows
 /// some other way, on another thread or processor, or skips drawing them,
@@ -269,7 +270,7 @@ public struct ZXMachine: Sendable {
 					video.nextRow = 0
 					scheduleNextRow()
 				case .scanline:
-					drawRow()
+					beginRow()
 					scheduleNextRow()
 				case .frameEnd:
 					endFrame()
@@ -279,22 +280,37 @@ public struct ZXMachine: Sendable {
 		return endedFrame
 	}
 
-// Captures the next row of the picture from screen memory as it is now,
-// and draws it, or hands it to the row handler.
+// Finishes the row the beam has just crossed, then captures the next row
+// of the picture from screen memory as it is now, before the beam reaches
+// it, and gives it to the beam.
 //
-	private mutating func drawRow() {
+	private mutating func beginRow() {
+		finishRow()
+
 		// FLASH swaps ink and paper every 16 frames.
 		//
 		let flashInverted = (frameCount >> 4) & 1 != 0
 		let border = bus.borderColor
-		let row = bus.memory.pages.withBytes(ofPage: bus.memory.screenPage) { screen in
-			video.captureNextRow(screen: screen, border: border, flashInverted: flashInverted)
+		let row = video.nextRow
+		let start = video.cycle(ofRow: row)
+		video.nextRow &+= 1
+		bus.memory.pages.withBytes(ofPage: bus.memory.screenPage) { screen in
+			bus.beam.open(row: row, screen: screen, border: border, flashInverted: flashInverted, startingAt: start)
 		}
+	}
+
+// Draws the row the beam holds, if any, or hands it to the row handler.
+//
+	private mutating func finishRow() {
+		guard bus.beam.isOpen else {
+			return
+		}
+		bus.beam.close()
 		if let rowHandler {
-			rowHandler(row)
+			rowHandler(bus.beam.row)
 		}
 		else {
-			video.render(row)
+			video.render(bus.beam.row)
 		}
 	}
 
@@ -304,7 +320,7 @@ public struct ZXMachine: Sendable {
 	private mutating func scheduleNextRow() {
 		if video.nextRow < ZXScreen.height {
 			nextEvent = .scanline
-			nextEventCycle = video.cycle(ofRow: video.nextRow)
+			nextEventCycle = video.captureCycle(ofRow: video.nextRow)
 		}
 		else {
 			nextEvent = .frameEnd
@@ -316,6 +332,7 @@ public struct ZXMachine: Sendable {
 // starts the next frame.
 //
 	private mutating func endFrame() {
+		finishRow()
 		let length = model.cyclesPerFrame
 		bus.sound.catchUp(to: length)
 		frameCount &+= 1
@@ -443,15 +460,35 @@ public struct ZXMachine: Sendable {
 			scheduleTape()
 		}
 		if cycle < model.interruptLength {
+			bus.beam.close()
 			startFrame()
 			return
 		}
 		cpu.interruptLine = false
 		video.nextRow = 0
-		while video.nextRow < ZXScreen.height && video.cycle(ofRow: video.nextRow) < cycle {
+		while video.nextRow < ZXScreen.height && video.captureCycle(ofRow: video.nextRow) <= cycle {
 			video.nextRow += 1
 		}
 		scheduleNextRow()
+		resumeRow()
+	}
+
+/// Captures the row the beam is crossing, if it is partway across one, from
+/// the screen as it is now, for a machine put back partway through a frame:
+/// the rest of the row then shows what happens from here. Call it once the
+/// frame events and ``ZXVideo/nextRow`` are in place.
+///
+	public mutating func resumeRow() {
+		bus.beam.close()
+		guard nextEvent != .interruptEnd && (1...ZXScreen.height).contains(video.nextRow) else {
+			return
+		}
+		let row = video.nextRow - 1
+		guard cpu.cycles < video.cycle(ofRow: row) + ZXBeam.cyclesToCrossRow else {
+			return
+		}
+		video.nextRow = row
+		beginRow()
 	}
 
 /// Puts back the frame events from a snapshot.
