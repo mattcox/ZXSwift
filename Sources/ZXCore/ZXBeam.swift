@@ -111,6 +111,52 @@ public struct ZXBeam: Sendable {
 		}
 	}
 
+/// A refresh of the memory the ULA shares, which can land on the ULA's
+/// fetch of the screen and make it read the wrong bytes, the screen's
+/// "snow".
+///
+/// The ULA fetches two columns' bitmap and attribute bytes in each
+/// 8 T-states of a line, from the T-state before the first column's chunk.
+/// Its memory takes the low 7 bits of an address as the row, and keeps the
+/// row for both of a column's bytes. A refresh starting 1 T-state into the
+/// 8 gives the first column the refresh's row, the low 7 bits of `R` once
+/// the fetch has counted, in place of its own. One starting 3 T-states in
+/// stops the second column's fetch, so it repeats the first column. A
+/// refresh at any other T-state changes nothing.
+///
+/// This follows Weiv's tests on real machines, written up for his
+/// emulator Spectramine, and Chris Smith's account of the ULA, The ZX
+/// Spectrum ULA. Fuse doesn't show snow, so there is no emulator here to
+/// compare with.
+///
+/// - Parameters:
+///   - refresh: `R` once the fetch has counted.
+///   - cycle: The frame T-state the refresh starts on.
+///   - screen: The 16 KiB RAM bank the snow comes from: the one the ULA
+///     is showing, or on the 128K another, as ``ZXBus`` works out.
+///
+	public mutating func refresh(_ refresh: UInt8, at cycle: Int, screen: UnsafeBufferPointer<UInt8>) {
+		guard bitmapOffset != Self.noOffset else {
+			return
+		}
+		let inBitmap = cycle &- (startCycle &+ ZXVideoRow.leftBorderChunks &* Self.cyclesPerChunk &- 1)
+		guard UInt(bitPattern: inBitmap) < UInt(32 &* Self.cyclesPerChunk) else {
+			return
+		}
+		let column = (inBitmap >> 3) &<< 1
+		switch inBitmap & 7 {
+			case 1:
+				let refreshRow = Int(refresh & 0x7F)
+				row.setCell(screen[(bitmapOffset &+ column) & 0x3F80 | refreshRow], at: column)
+				row.setCell(screen[(attributeOffset &+ column) & 0x3F80 | refreshRow], at: 32 &+ column)
+			case 3:
+				row.setCell(row.cell(column), at: column &+ 1)
+				row.setCell(row.cell(32 &+ column), at: 33 &+ column)
+			default:
+				break
+		}
+	}
+
 /// Whether a write to an offset in the screen bank lands on the open row:
 /// the quick test made on every write to contended memory.
 ///

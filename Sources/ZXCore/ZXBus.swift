@@ -35,7 +35,34 @@ public struct ZXBus: Z80Bus, Sendable {
 /// What a Kempston interface reads on port `1F`: one bit per direction
 /// and fire, set while held.
 ///
-	public var kempston = ZXKempstonJoystickState()
+	public var kempston = ZXJoystickState()
+
+/// The keys the Sinclair and Cursor joysticks hold, apart from the
+/// keyboard's, so each can let go of a key without releasing it for the
+/// other. The ULA reads a key as held if either holds it.
+///
+	public private(set) var joystickKeys = KeyMatrix(rowCount: 8, columnCount: 5)
+
+/// What each joystick that presses keys holds: Sinclair 1, Sinclair 2 and
+/// Cursor, in that order.
+///
+	public private(set) var keyJoysticks: [ZXJoystickState] = [[], [], []]
+
+/// Whether the screen shows snow, as a real 48K, 128K or +2 does when code
+/// runs with `I` in the memory the ULA shares. On by default; it never
+/// helps a program run, so a host may turn it off for a cleaner picture.
+///
+	public var showsSnow = true
+
+/// While an input recording plays back, what this frame's port reads
+/// return, in order, in place of what the hardware would; otherwise `nil`.
+///
+	public private(set) var recordedInput: [UInt8]?
+
+/// How many port reads have taken from ``recordedInput``. More than it
+/// holds means the machine strayed from the recording.
+///
+	public private(set) var recordedInputRead = 0
 
 /// The border colour, 0–7.
 ///
@@ -101,6 +128,10 @@ public struct ZXBus: Z80Bus, Sendable {
 		memory.reset()
 		keyboard.releaseAllKeys()
 		kempston = []
+		keyJoysticks = [[], [], []]
+		joystickKeys.releaseAllKeys()
+		recordedInput = nil
+		recordedInputRead = 0
 		borderColor = 0
 		micHigh = false
 		earHigh = true
@@ -108,6 +139,38 @@ public struct ZXBus: Z80Bus, Sendable {
 		sound.reset()
 		beam = ZXBeam()
 		disk?.reset()
+	}
+
+/// Sets what a joystick holds.
+///
+/// - Parameters:
+///   - state: The directions and fire button held.
+///   - joystick: The joystick.
+///
+	public mutating func setJoystick(_ state: ZXJoystickState, on joystick: ZXJoystick) {
+		let state = ZXJoystickState(rawValue: state.rawValue & 0x1F)
+		switch joystick {
+			case .kempston:
+				kempston = state
+				return
+			case .sinclair1:
+				keyJoysticks[0] = state
+			case .sinclair2:
+				keyJoysticks[1] = state
+			case .cursor:
+				keyJoysticks[2] = state
+		}
+
+		// Every key joystick's keys, held at once.
+		//
+		var rows = [UInt8](repeating: joystickKeys.columnMask, count: joystickKeys.rowCount)
+		for (held, joystick) in zip(keyJoysticks, [ZXJoystick.sinclair1, .sinclair2, .cursor]) {
+			for key in joystick.keys(for: held) {
+				let (row, bit) = key.matrixAddress
+				rows[row] &= ~(1 << bit)
+			}
+		}
+		joystickKeys.restore(rows: rows)
 	}
 
 	@inline(__always)
@@ -141,6 +204,63 @@ public struct ZXBus: Z80Bus, Sendable {
 	private mutating func writeToBeam(_ address: UInt16, _ value: UInt8, at cycle: Int) {
 		if memory.pages.mappedPages[Int(address >> 14)] == memory.screenPage {
 			beam.write(value, atOffset: Int(address & 0x3FFF), at: cycle &+ 3)
+		}
+	}
+
+/// Makes port reads return recorded bytes, for a frame of an input
+/// recording, or the hardware again for `nil`.
+///
+/// - Parameters:
+///   - input: What the frame's port reads return, in order.
+///
+	public mutating func playRecordedInput(_ input: [UInt8]?) {
+		recordedInput = input
+		recordedInputRead = 0
+	}
+
+/// A refresh of memory in an M1 cycle, which can snow the screen.
+/// ``ZXMachine`` works these out and passes them on while `I` is where
+/// they can.
+///
+/// - Parameters:
+///   - address: The refresh address, `IR`, with `R` as it was before the
+///     fetch counted.
+///   - cycle: The frame T-state the refresh starts on.
+///
+	public mutating func refresh(_ address: UInt16, at cycle: Int) {
+		// Only the ULA reacts, on the 16K, 48K, 128K and +2, where the memory
+		// it shares is the memory contended without a memory request. The
+		// gate array of the +2A and +3 contends none.
+		//
+		if memory.isContendedWithoutMemoryRequest(address) && showsSnow {
+			snow(address, at: cycle)
+		}
+	}
+
+// Passes a refresh of the memory the ULA shares to the beam, which may
+// show it as snow.
+//
+// The snow comes from the bank the ULA is showing, except on the 128K and
+// +2 with `I` in bank 1 or 3: then it comes from bank 1 while bank 5 is
+// shown, and bank 3 while bank 7 is, as Weiv found on real machines.
+//
+// - Parameters:
+//   - address: The refresh address, `IR`, with `R` as it was before the
+//     fetch counted.
+//   - cycle: The frame T-state the refresh starts on.
+//
+	private mutating func snow(_ address: UInt16, at cycle: Int) {
+		let screenPage = memory.screenPage
+		var page = screenPage
+		if memory.model.paging == .spectrum128 {
+			let refreshPage = memory.pages.mappedPages[Int(address >> 14)]
+			if refreshPage == 1 || refreshPage == 3 {
+				page = screenPage == 5 ? 1 : 3
+			}
+		}
+		let counted = UInt8(truncatingIfNeeded: address) &+ 1
+		memory.pages.withBytes(ofPage: page) { screen in
+			beam.refresh(counted, at: cycle, screen: screen)
 		}
 	}
 
@@ -184,12 +304,22 @@ public struct ZXBus: Z80Bus, Sendable {
 /// - Returns: The byte read.
 ///
 	public mutating func input(_ port: UInt16, at cycle: Int) -> UInt8 {
+		if let recordedInput {
+			// A recording's byte, with none of the hardware's side effects,
+			// as in Fuse. FF once the recording has none left.
+			//
+			let index = recordedInputRead
+			recordedInputRead &+= 1
+			return index < recordedInput.count ? recordedInput[index] : 0xFF
+		}
+
 		let value: UInt8
 		if port & 0x0001 == 0 {
 			// The ULA: keys in bits 0–4 (clear when held), the tape in bit 6.
 			//
 			ulaReadCount &+= 1
-			let keys = keyboard.read(selectingRows: UInt8(truncatingIfNeeded: port >> 8))
+			let rows = UInt8(truncatingIfNeeded: port >> 8)
+			let keys = keyboard.read(selectingRows: rows) & joystickKeys.read(selectingRows: rows)
 			value = 0xA0 | (earHigh ? 0x40 : 0) | keys
 		}
 		else if port & 0x00FF == 0x001F {

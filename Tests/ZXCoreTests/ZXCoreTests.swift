@@ -217,6 +217,34 @@ struct ZXBusTests {
 		#expect(bus.input(0x00FF, at: 0) == 0xFF, "The floating bus, in the top border")
 	}
 
+	@Test("Sinclair and Cursor joysticks press their keys, as Fuse maps them")
+	func keyJoysticks() {
+		var bus = ZXBus(model: .spectrum48K, rom: rom(.spectrum48K))
+
+		// The half-rows 6 to 0 (EFFE) and 1 to 5 (F7FE), keys in bits 0 to 4,
+		// clear when held. 0 is bit 0 of EFFE and 6 bit 4; 1 is bit 0 of F7FE.
+		//
+		bus.setJoystick([.left, .fire], on: .sinclair1)
+		#expect(bus.input(0xEFFE, at: 0) & 0x1F == 0b01110, "6 and 0")
+		bus.setJoystick([.up, .right], on: .sinclair2)
+		#expect(bus.input(0xF7FE, at: 0) & 0x1F == 0b10101, "4 and 2")
+		bus.setJoystick([.down, .left], on: .cursor)
+		#expect(bus.input(0xF7FE, at: 0) & 0x1F == 0b00101, "and 5, with Sinclair 2's")
+		#expect(bus.input(0xEFFE, at: 0) & 0x1F == 0b01110, "6 and 0: Cursor's 6 is Sinclair 1's too")
+
+		// A key the keyboard holds stays held when a joystick lets go of it.
+		//
+		let (row, bit) = ZXKey.num0.matrixAddress
+		bus.keyboard.setKey(row: row, column: Int(bit), pressed: true)
+		bus.setJoystick([], on: .sinclair1)
+		bus.setJoystick([], on: .cursor)
+		#expect(bus.input(0xEFFE, at: 0) & 0x1F == 0b11110)
+		#expect(bus.input(0x001F, at: 0) == 0x00, "The Kempston is untouched")
+
+		bus.reset()
+		#expect(bus.input(0xF7FE, at: 0) & 0x1F == 0x1F)
+	}
+
 	@Test("The AY answers FFFD and BFFD on the 128K only")
 	func ay() {
 		var bus128 = ZXBus(model: .spectrum128k, rom: rom(.spectrum128k))
@@ -406,6 +434,81 @@ struct ZXMachineTests {
 		#expect(chunk(19, ofRow: 40) == black && (20..<36).allSatisfy { chunk($0, ofRow: 40) == brightWhite })
 		#expect(chunk(0, ofRow: 41) == red && chunk(4, ofRow: 41) == brightWhite)
 		#expect(chunk(39, ofRow: 39) == black && chunk(35, ofRow: 39) == black)
+	}
+
+	@Test("A refresh in the ULA's memory 1 T-state into its fetch of two columns gives the first R's row; 3 T-states in, the second repeats the first")
+	func snowTiming() {
+		var machine = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K))
+
+		// Every bitmap byte holds the low 7 bits of its offset, and every
+		// attribute those bits with bit 7 set.
+		//
+		for offset in 0..<ZXScreen.bitmapByteCount {
+			machine.bus.memory.write(UInt16(0x4000 + offset), UInt8(offset & 0x7F))
+		}
+		for offset in ZXScreen.bitmapByteCount..<0x1B00 {
+			machine.bus.memory.write(UInt16(0x4000 + offset), UInt8(offset & 0x7F) | 0x80)
+		}
+
+		// Row 40 is the bitmap's line 8, at offset 0020, with attributes at
+		// 1820. The ULA fetches columns 0 and 1 from the T-state before
+		// column 0's chunk, chunk 4.
+		//
+		let start = machine.video.cycle(ofRow: 40)
+		machine.idle(for: start - 1 - machine.cycles)
+		let fetch = start + 4 * 4 - 1
+		machine.bus.refresh(0x4055, at: fetch + 1)
+		machine.bus.refresh(0x4055, at: fetch + 8 + 3)
+		machine.bus.refresh(0x4055, at: fetch + 16 + 2)
+		machine.bus.refresh(0x8055, at: fetch + 24 + 1)
+		let row = machine.bus.beam.row
+		#expect(row.cell(0) == 0x56 && row.cell(32) == 0x56 | 0x80, "Column 0 reads 0056 and 1856, with R counted")
+		#expect(row.cell(1) == 0x21 && row.cell(33) == 0xA1)
+		#expect(row.cell(2) == 0x22 && row.cell(3) == 0x22 && row.cell(35) == 0xA2, "Column 3 repeats column 2")
+		#expect((4..<8).allSatisfy { row.cell($0) == UInt8(0x20 + $0) }, "Other T-states, and memory the ULA doesn't share, change nothing")
+
+		var plus2A = ZXMachine(model: .spectrumPlus2A, rom: rom(.spectrumPlus2A))
+		plus2A.idle(for: plus2A.video.cycle(ofRow: 40) - 1)
+		plus2A.bus.refresh(0x4055, at: plus2A.video.cycle(ofRow: 40) + 16)
+		#expect(plus2A.bus.beam.row.cell(0) == 0, "The gate array doesn't snow")
+	}
+
+	@Test("On the 128K, with I in bank 1 or 3, snow comes from bank 1 while bank 5 is shown, and bank 3 while bank 7 is", arguments: [(UInt8(0x01), UInt8(0x11)), (0x03, 0x11), (0x0B, 0x33), (0x07, 0x55), (0x0F, 0x77)])
+	func snowBanks128(paging: UInt8, expected: UInt8) {
+		var machine = ZXMachine(model: .spectrum128k, rom: rom(.spectrum128k))
+		for page in [1, 3, 5, 7] {
+			machine.bus.memory.pages.load([UInt8](repeating: UInt8(page * 0x11), count: ZXMemory.pageSize), intoPage: page)
+		}
+		machine.bus.output(0x7FFD, paging, at: 0)
+		let start = machine.video.cycle(ofRow: 40)
+		machine.idle(for: start - 1 - machine.cycles)
+		machine.bus.refresh(0xC055, at: start + 4 * 4)
+		#expect(machine.bus.beam.row.cell(0) == expected && machine.bus.beam.row.cell(32) == expected)
+	}
+
+	@Test("Code running with I in the ULA's memory snows the picture, on the 48K and on the 128K with an odd bank at C000, but not the +2A", arguments: [
+		(Model.spectrum48K, UInt8(0x40), UInt8(0), true),
+		(.spectrum48K, 0x80, 0, false),
+		(.spectrum128k, 0xC0, 1, true),
+		(.spectrum128k, 0xC0, 0, false),
+		(.spectrumPlus2A, 0x40, 0, false),
+	])
+	func snow(model: Model, i: UInt8, bank: UInt8, snows: Bool) {
+		// A frame of NOPs from the ROM, with I set and without.
+		//
+		func frame(i: UInt8) -> [UInt8] {
+			var machine = ZXMachine(model: model, rom: rom(model))
+			if model.paging != .none {
+				machine.bus.output(0x7FFD, bank, at: 0)
+			}
+			for offset in 0..<0x1B00 {
+				machine.bus.memory.write(UInt16(0x4000 + offset), UInt8(truncatingIfNeeded: offset &* 7))
+			}
+			machine.cpu.i = i
+			#expect(machine.run(for: model.cyclesPerFrame).endedFrame)
+			return machine.video.frame.pixels
+		}
+		#expect((frame(i: i) != frame(i: 0)) == snows)
 	}
 
 	@Test("Rows handed to a row handler and rendered elsewhere make the same picture")

@@ -159,6 +159,7 @@ public struct ZXMachine: Sendable {
 		cpu.cycles = 0
 		bus.reset()
 		frameCount = 0
+		isPlayingBack = false
 		stopTape()
 		tape = ZXTapePlayer()
 		startFrame()
@@ -180,6 +181,12 @@ public struct ZXMachine: Sendable {
 /// - Returns: What the run did.
 ///
 	public mutating func run(for count: Int) -> RunResult {
+		if isPlayingBack {
+			return runRecorded(for: count)
+		}
+		if snowPages & (1 &<< (cpu.i &>> 6)) != 0 {
+			return runSnowing(for: count)
+		}
 		var elapsed = 0
 		while elapsed < count {
 			let start = cpu.cycles
@@ -206,6 +213,179 @@ public struct ZXMachine: Sendable {
 		return RunResult(cycles: elapsed, stoppedAtTapeTrap: false, endedFrame: false, endedTapeBlock: false)
 	}
 
+/// Whether an input recording is playing back: each frame ends once the
+/// CPU has fetched the opcodes the recording says, rather than after the
+/// model's T-states, and port reads return the recording's bytes.
+///
+	public private(set) var isPlayingBack = false
+
+// The quarters of memory, by the top two bits of `I`, whose refreshes can
+// snow the screen: those the ULA shares, while the screen shows snow.
+//
+	private var snowPages: UInt8 {
+		guard bus.showsSnow && !model.hasGateArray else {
+			return 0
+		}
+		return model.paging == .spectrum128 ? 0b1010 : 0b0010
+	}
+
+// The opcodes the CPU has still to fetch before the recorded frame ends.
+//
+	private var recordedFetchesLeft = 0
+
+/// Plays the next frame of an input recording: the frame ends before the
+/// first instruction after the CPU has fetched `fetches` opcodes from now,
+/// and the interrupt is raised then, for that instruction only. Call it at
+/// the start of each frame.
+///
+/// - Parameters:
+///   - fetches: The opcodes the CPU fetches in the frame.
+///   - input: What the frame's port reads return, in order.
+///
+	public mutating func playRecordedFrame(fetches: Int, input: [UInt8]) {
+		if !isPlayingBack {
+			isPlayingBack = true
+			if nextEvent == .frameEnd {
+				nextEventCycle = Int.max
+			}
+		}
+		recordedFetchesLeft = fetches
+		bus.playRecordedInput(input)
+	}
+
+/// Stops playing an input recording: frames last the model's T-states
+/// again, and ports read the hardware.
+///
+	public mutating func stopPlayback() {
+		guard isPlayingBack else {
+			return
+		}
+		isPlayingBack = false
+		bus.playRecordedInput(nil)
+		if nextEvent == .frameEnd {
+			nextEventCycle = model.cyclesPerFrame
+		}
+	}
+
+// Runs a recorded frame for up to `count` T-states, an instruction at a
+// time, ending the frame once the recording's fetches are done.
+//
+// - Parameters:
+//   - count: The most T-states to run. The last instruction may overrun.
+//
+// - Returns: What the run did.
+//
+	private mutating func runRecorded(for count: Int) -> RunResult {
+		var elapsed = 0
+		while elapsed < count {
+			if recordedFetchesLeft <= 0 {
+				// The rows the beam hasn't reached are drawn from the screen
+				// as it is now.
+				//
+				while video.nextRow < ZXScreen.height {
+					beginRow()
+				}
+				endFrame(length: cpu.cycles)
+				return RunResult(cycles: elapsed, stoppedAtTapeTrap: false, endedFrame: true, endedTapeBlock: false)
+			}
+			let start = cpu.cycles
+			recordedFetchesLeft &-= stepReportingRefreshes()
+			elapsed &+= cpu.cycles &- start
+
+			// A recorded frame's interrupt is taken at once or not at all, as
+			// recordings expect: one that is held off by DI or EI is lost.
+			//
+			cpu.interruptLine = false
+			handleDueEvents()
+		}
+		return RunResult(cycles: elapsed, stoppedAtTapeTrap: false, endedFrame: false, endedTapeBlock: false)
+	}
+
+// Runs for up to `count` T-states an instruction at a time, while `I` is
+// in memory whose refreshes can snow the screen, so each refresh reaches
+// the bus. The CPU doesn't report refreshes itself, which keeps its opcode
+// fetch small for the rest of the time.
+//
+// - Parameters:
+//   - count: The most T-states to run. The last instruction may overrun.
+//
+// - Returns: What the run did.
+//
+	private mutating func runSnowing(for count: Int) -> RunResult {
+		var elapsed = 0
+		while elapsed < count {
+			if stopsAtTapeTraps && isAtTapeTrap {
+				return RunResult(cycles: elapsed, stoppedAtTapeTrap: true, endedFrame: false, endedTapeBlock: false)
+			}
+			let start = cpu.cycles
+			_ = stepReportingRefreshes()
+			elapsed &+= cpu.cycles &- start
+			let endedFrame = handleDueEvents()
+			if endedFrame || isTapeBlockFinished {
+				return RunResult(cycles: elapsed, stoppedAtTapeTrap: false, endedFrame: endedFrame, endedTapeBlock: isTapeBlockFinished)
+			}
+		}
+		return RunResult(cycles: elapsed, stoppedAtTapeTrap: false, endedFrame: false, endedTapeBlock: false)
+	}
+
+// Runs one instruction, or accepts an interrupt, first telling the bus of
+// the refresh each of its M1 cycles makes, if `I` is where refreshes can
+// snow the screen, and returns how many M1 cycles it has.
+//
+// An instruction's M1 cycles are worked out from its bytes, as the CPU
+// fetches them: one for each `DD` or `FD` prefix, then one for the opcode,
+// and one more after `CB` or `ED`, except that after `DD` or `FD` the
+// bytes after `CB` are read without one. Each starts after any contention,
+// and its refresh, with `R` as it stands, 2 T-states in. Accepting an
+// interrupt has none that count, as in input recordings.
+//
+// - Returns: The M1 cycles.
+//
+	private mutating func stepReportingRefreshes() -> Int {
+		let accepts = cpu.isNonMaskableInterruptPending || (cpu.interruptLine && cpu.iff1 && !cpu.isAfterEI)
+		guard !accepts else {
+			cpu.step(&bus)
+			return 0
+		}
+
+		let snows = snowPages & (1 &<< (cpu.i &>> 6)) != 0
+		var fetches = 0
+		var address = cpu.pc
+		var cycle = cpu.cycles
+		var r = cpu.r
+		var isIndexed = false
+		var opcodesLeft = 1
+		while opcodesLeft > 0 {
+			cycle &+= bus.opcodeFetchWaitStates(address, at: cycle)
+			if snows {
+				bus.refresh(UInt16(cpu.i) &<< 8 | UInt16(r), at: cycle &+ 2)
+			}
+			let opcode = bus.memory.read(address)
+			fetches &+= 1
+			r = (r & 0x80) | ((r &+ 1) & 0x7F)
+			cycle &+= 4
+			address &+= 1
+			opcodesLeft &-= 1
+			if fetches == 1 || isIndexed {
+				switch opcode {
+					case 0xDD, 0xFD:
+						isIndexed = true
+						opcodesLeft = 1
+					case 0xCB:
+						opcodesLeft = isIndexed ? 0 : 1
+						isIndexed = false
+					case 0xED:
+						opcodesLeft = 1
+						isIndexed = false
+					default:
+						isIndexed = false
+				}
+			}
+		}
+		cpu.step(&bus)
+		return fetches
+	}
+
 /// Runs exactly one instruction (or accepts one interrupt), ignoring tape
 /// traps, and returns the T-states it took.
 ///
@@ -213,7 +393,9 @@ public struct ZXMachine: Sendable {
 ///
 	@discardableResult
 	public mutating func step() -> Int {
-		let elapsed = cpu.step(&bus)
+		let start = cpu.cycles
+		_ = stepReportingRefreshes()
+		let elapsed = cpu.cycles &- start
 		handleDueEvents()
 		return elapsed
 	}
@@ -273,7 +455,7 @@ public struct ZXMachine: Sendable {
 					beginRow()
 					scheduleNextRow()
 				case .frameEnd:
-					endFrame()
+					endFrame(length: model.cyclesPerFrame)
 					endedFrame = true
 			}
 		}
@@ -323,17 +505,21 @@ public struct ZXMachine: Sendable {
 			nextEventCycle = video.captureCycle(ofRow: video.nextRow)
 		}
 		else {
+			// A recorded frame ends when the recording says, not here.
+			//
 			nextEvent = .frameEnd
-			nextEventCycle = model.cyclesPerFrame
+			nextEventCycle = isPlayingBack ? Int.max : model.cyclesPerFrame
 		}
 	}
 
 // Finishes the frame's sound, moves every frame T-state back a frame, and
 // starts the next frame.
 //
-	private mutating func endFrame() {
+// - Parameters:
+//   - length: The frame's T-states: the model's, or a recorded frame's.
+//
+	private mutating func endFrame(length: Int) {
 		finishRow()
-		let length = model.cyclesPerFrame
 		bus.sound.catchUp(to: length)
 		frameCount &+= 1
 

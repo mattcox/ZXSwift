@@ -26,9 +26,9 @@ public enum ZXInputEvent: Sendable, Equatable, Codable {
 ///
 	case clearAllKeys
 
-/// The joystick now reads this.
+/// A joystick now holds this.
 ///
-	case setKempston(ZXKempstonJoystickState)
+	case setJoystick(ZXJoystick, ZXJoystickState)
 }
 
 /// Whether BASIC is ready for typed input after power-on, and if not, why.
@@ -165,6 +165,24 @@ public final class ZXSpectrum {
 	private var tapeReadActivityScore: Int = 0
 	private var tapeRuntimeDiagnostics = ZXTapeRuntimeDiagnostics()
 	private var pendingInputEvents: [ZXInputEvent] = []
+
+// The blocks of the input recording playing back, or none.
+//
+	private var playbackBlocks: [ZXInputRecording.Block] = []
+
+// The block of frames playing, and the frame in it.
+//
+	private var playbackBlockIndex = 0
+	private var playbackFrameIndex = 0
+
+/// The frames of the input recording played so far.
+///
+	public private(set) var playedFrameCount = 0
+
+/// Why the last input recording stopped before its end, or `nil` if it
+/// played to the end or is still playing.
+///
+	public private(set) var playbackError: String?
 
 // The block the machine's tape player has loaded, and the deck revision
 // that was checked at, so a deck change loads the new current block.
@@ -580,13 +598,14 @@ public final class ZXSpectrum {
 		enqueueInput(.clearAllKeys)
 	}
 
-/// Sets the joystick at the start of the next step.
+/// Sets what a joystick holds at the start of the next step.
 ///
 /// - Parameters:
 ///   - state: The directions and fire button held.
+///   - joystick: The joystick: a Kempston, or one that presses keys.
 ///
-	public func setKempstonState(_ state: ZXKempstonJoystickState) {
-		enqueueInput(.setKempston(state))
+	public func setJoystickState(_ state: ZXJoystickState, on joystick: ZXJoystick = .kempston) {
+		enqueueInput(.setJoystick(joystick, state))
 	}
 
 /// Queues input; it reaches the keyboard matrix at the start of the next
@@ -616,8 +635,8 @@ public final class ZXSpectrum {
 					machine.bus.keyboard.setKey(row: row, column: Int(bit), pressed: false)
 				case .clearAllKeys:
 					machine.bus.keyboard.releaseAllKeys()
-				case .setKempston(let state):
-					machine.bus.kempston = ZXKempstonJoystickState(rawValue: state.rawValue & 0x1F)
+				case .setJoystick(let joystick, let state):
+					machine.bus.setJoystick(state, on: joystick)
 			}
 		}
 		pendingInputEvents.removeAll(keepingCapacity: true)
@@ -747,6 +766,9 @@ extension ZXSpectrum: ClockedMachine {
 				var frame = machine.video.frame.converted(using: ZXScreen.palette)
 				frame.timestampCycles = totalCycles &- UInt64(machine.cycles)
 				pendingFrame = frame
+				if machine.isPlayingBack {
+					playNextRecordedFrame()
+				}
 			}
 		}
 		let frameReady = machine.frameCount != framesBefore
@@ -797,6 +819,13 @@ extension ZXSpectrum: ClockedMachine {
 // - Returns: The T-states that passed.
 //
 	private func runSlice(upTo limit: Int) -> Int {
+		// A recording plays without the tape: its port reads hold the tape's
+		// signal.
+		//
+		if machine.isPlayingBack {
+			return machine.run(for: limit).cycles
+		}
+
 		let waitingForLoader = updateTapePlaybackActivationIfNeeded()
 		let fastTapeTrapsActive = areFastTapeTrapsActive
 
@@ -1322,9 +1351,14 @@ public extension ZXSpectrum {
 ///
 		let keyboardRows: [UInt8]
 
-/// The joystick.
+/// The Kempston joystick.
 ///
 		let kempston: UInt8
+
+/// What the Sinclair 1, Sinclair 2 and Cursor joysticks hold. Absent in
+/// snapshots saved before they were added.
+///
+		let keyJoysticks: [UInt8]?
 
 /// The border colour.
 ///
@@ -1399,6 +1433,7 @@ extension ZXSpectrum: SnapshotCodableMachine {
 			pagingLocked: bus.memory.isPagingLocked,
 			keyboardRows: bus.keyboard.rows,
 			kempston: bus.kempston.rawValue,
+			keyJoysticks: bus.keyJoysticks.map(\.rawValue),
 			borderColor: bus.borderColor,
 			micHigh: bus.micHigh,
 			earHigh: bus.earHigh,
@@ -1466,7 +1501,10 @@ extension ZXSpectrum: SnapshotCodableMachine {
 		}
 		restored.bus.memory.restorePaging(register: hardware.pagingRegister, plus3Register: hardware.plus3PagingRegister ?? 0, locked: hardware.pagingLocked)
 		restored.bus.keyboard.restore(rows: hardware.keyboardRows)
-		restored.bus.kempston = ZXKempstonJoystickState(rawValue: hardware.kempston & 0x1F)
+		restored.bus.setJoystick(ZXJoystickState(rawValue: hardware.kempston), on: .kempston)
+		for (raw, joystick) in zip(hardware.keyJoysticks ?? [0, 0, 0], [ZXJoystick.sinclair1, .sinclair2, .cursor]) {
+			restored.bus.setJoystick(ZXJoystickState(rawValue: raw), on: joystick)
+		}
 		restored.bus.borderColor = hardware.borderColor & 0x07
 		restored.bus.micHigh = hardware.micHigh
 		restored.bus.earHigh = hardware.earHigh
@@ -1512,5 +1550,129 @@ extension ZXSpectrum: SnapshotCodableMachine {
 		tapeRuntimeDiagnostics = snapshot.tapeRuntimeDiagnostics
 		pendingInputEvents = snapshot.pendingInputEvents
 		syncTapeBlock()
+	}
+}
+
+extension ZXSpectrum {
+/// Whether the screen shows snow, as a real 48K, 128K or +2 does when code
+/// runs with `I` in the memory the ULA shares. On by default.
+///
+	public var showsScreenSnow: Bool {
+		get { machine.bus.showsSnow }
+		set { machine.bus.showsSnow = newValue }
+	}
+
+/// Whether an input recording is playing back.
+///
+	public var isPlayingRecording: Bool {
+		machine.isPlayingBack
+	}
+
+/// Starts playing an input recording, from its first snapshot, or from
+/// power-on if it has none. Input from the keyboard and joysticks is
+/// ignored while it plays; it stops at its end, or if the machine strays
+/// from it, saying why in ``playbackError``.
+///
+/// - Parameters:
+///   - recording: The recording.
+///
+/// - Throws: ``ZXError/invalidRecording(reason:)`` if it was recorded on
+///   another model, or a snapshot in it can't be put back.
+///
+	public func play(_ recording: ZXInputRecording) throws {
+		if let recordedModel = recording.model, recordedModel != model {
+			throw ZXError.invalidRecording(
+				reason: "The recording is from a \(recordedModel.displayName) Spectrum; this machine is a \(model.displayName)."
+			)
+		}
+		reset()
+		playbackBlocks = recording.blocks
+		playedFrameCount = 0
+		playbackError = nil
+		guard try startRecordedFrames(from: 0, isStart: true) else {
+			throw ZXError.invalidRecording(reason: "The recording has no frames.")
+		}
+	}
+
+/// Stops playing an input recording, leaving the machine running from
+/// where it got to.
+///
+	public func stopPlayback() {
+		machine.stopPlayback()
+		playbackBlocks = []
+	}
+
+// Starts the next run of frames from a block on, putting the machine in
+// any snapshot before it. Returns whether there was one.
+//
+// As in Fuse, the first run starts at its recorded frame T-state; later
+// runs carry on from where the frames or snapshot before left the machine.
+//
+// - Parameters:
+//   - index: The block to look from.
+//   - isStart: Whether playback is starting.
+//
+// - Returns: Whether frames are playing.
+//
+// - Throws: ``ZXError/invalidRecording(reason:)`` if a snapshot can't be
+//   put back.
+//
+	private func startRecordedFrames(from index: Int, isStart: Bool) throws -> Bool {
+		for blockIndex in index..<playbackBlocks.count {
+			switch playbackBlocks[blockIndex] {
+				case .snapshot(let snapshot):
+					guard snapshot.model == model else {
+						throw ZXError.invalidRecording(reason: "A snapshot in the recording is from a \(snapshot.model.displayName) Spectrum.")
+					}
+					machine.reset()
+					snapshot.apply(to: &machine)
+
+				case .frames(let run):
+					guard let first = run.frames.first else {
+						continue
+					}
+					if isStart && run.startCycle < model.cyclesPerFrame {
+						machine.move(toFrameCycle: run.startCycle)
+					}
+					playbackBlockIndex = blockIndex
+					playbackFrameIndex = 0
+					machine.playRecordedFrame(fetches: first.fetches, input: first.input)
+					return true
+			}
+		}
+		return false
+	}
+
+// Moves playback on to the next frame once one has ended, stopping if the
+// frame's port reads didn't match the recording or the recording is over.
+//
+	private func playNextRecordedFrame() {
+		guard case .frames(let run) = playbackBlocks[playbackBlockIndex] else {
+			return
+		}
+		let frame = run.frames[playbackFrameIndex]
+		let read = machine.bus.recordedInputRead
+		playedFrameCount += 1
+		guard read == frame.input.count else {
+			stopPlayback()
+			playbackError = "Frame \(playedFrameCount) read \(read) ports, where the recording has \(frame.input.count)."
+			return
+		}
+
+		playbackFrameIndex += 1
+		if playbackFrameIndex < run.frames.count {
+			let next = run.frames[playbackFrameIndex]
+			machine.playRecordedFrame(fetches: next.fetches, input: next.input)
+			return
+		}
+		do {
+			if try !startRecordedFrames(from: playbackBlockIndex + 1, isStart: false) {
+				stopPlayback()
+			}
+		}
+		catch {
+			stopPlayback()
+			playbackError = "\(error)"
+		}
 	}
 }

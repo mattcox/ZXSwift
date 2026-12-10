@@ -36,6 +36,11 @@ public enum ZXError: Error {
 /// A snapshot can't be restored into this machine.
 ///
 	case invalidSnapshot(reason: String)
+
+/// An input recording couldn't be read, or can't be played on this
+/// machine.
+///
+	case invalidRecording(reason: String)
 }
 
 extension ZXError: Equatable {

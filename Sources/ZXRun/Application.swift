@@ -130,6 +130,16 @@ struct ZXRun: AsyncParsableCommand {
 	@Option(name: .long, help: "Optional output path for writing a machine snapshot after execution", transform: URL.init(fileURLWithPath:))
 	var saveSnapshot: URL?
 
+/// Leaves out the screen snow a real 48K, 128K or +2 shows.
+///
+	@Flag(name: .long, help: "Leave out the screen snow a real 48K, 128K or +2 shows when I is in contended memory")
+	var noSnow = false
+
+/// An input recording (`.rzx`) to play back.
+///
+	@Option(name: .long, help: "Optional path to an .rzx input recording to play back", transform: URL.init(fileURLWithPath:))
+	var playback: URL?
+
 /// A JSON input movie to replay: key and joystick events by frame.
 ///
 	@Option(name: .long, help: "Optional path to a JSON input movie for deterministic frame-indexed replay", transform: URL.init(fileURLWithPath:))
@@ -147,8 +157,13 @@ struct ZXRun: AsyncParsableCommand {
 
 /// Joystick directions and fire to hold for the whole run.
 ///
-	@Option(name: .long, parsing: .upToNextOption, help: "Kempston joystick state bits to hold: up down left right fire")
+	@Option(name: .long, parsing: .upToNextOption, help: "Joystick directions and fire to hold: up down left right fire")
 	var joystick: [String] = []
+
+/// The joystick --joystick holds: kempston, sinclair1, sinclair2 or cursor.
+///
+	@Option(name: .long, help: "Joystick --joystick holds: kempston, sinclair1, sinclair2, or cursor")
+	var joystickType: String = "kempston"
 
 /// Whether to print each instruction as it runs.
 ///
@@ -206,6 +221,12 @@ struct ZXRun: AsyncParsableCommand {
 		if let loadSnapshot {
 			guard FileManager.default.fileExists(atPath: loadSnapshot.path()) else {
 				throw ValidationError("Snapshot file does not exist: \(loadSnapshot.path())")
+			}
+		}
+
+		if let playback {
+			guard FileManager.default.fileExists(atPath: playback.path()) else {
+				throw ValidationError("Recording file does not exist: \(playback.path())")
 			}
 		}
 
@@ -326,6 +347,10 @@ struct ZXRun: AsyncParsableCommand {
 			guard parseJoystickToken(direction) != nil else {
 				throw ValidationError("Unknown joystick token '\(direction)'. Use up/down/left/right/fire.")
 			}
+		}
+
+		guard parseJoystickType(joystickType) != nil else {
+			throw ValidationError("Unknown joystick type '\(joystickType)'. Use kempston, sinclair1, sinclair2, or cursor.")
 		}
 
 		if let quickLoadJump {
@@ -620,13 +645,20 @@ struct ZXRun: AsyncParsableCommand {
 						print("Queued clear-all-keys.")
 
 					case "joystick", "joy":
-						let state: ZXKempstonJoystickState
-						if tokens.count == 1 || tokens[1].lowercased() == "none" {
+						// An optional joystick type first, then what it holds.
+						//
+						var arguments = Array(tokens.dropFirst())
+						let type = arguments.first.flatMap(parseJoystickType) ?? .kempston
+						if let first = arguments.first, parseJoystickType(first) != nil {
+							arguments.removeFirst()
+						}
+						let state: ZXJoystickState
+						if arguments.isEmpty || arguments[0].lowercased() == "none" {
 							state = []
 						}
 						else {
-							var parsed = ZXKempstonJoystickState()
-							for token in tokens.dropFirst() {
+							var parsed = ZXJoystickState()
+							for token in arguments {
 								guard let bit = parseJoystickToken(token) else {
 									throw ValidationError("Unknown joystick token '\(token)'. Use up/down/left/right/fire.")
 								}
@@ -634,8 +666,8 @@ struct ZXRun: AsyncParsableCommand {
 							}
 							state = parsed
 						}
-						enqueueInteractiveInput(.setKempston(state))
-						print("Set joystick state to 0x\(String(format: "%02X", state.rawValue)).")
+						enqueueInteractiveInput(.setJoystick(type, state))
+						print("Set the \(type.displayName) joystick to 0x\(String(format: "%02X", state.rawValue)).")
 
 					case "saveframe", "frame-save":
 						guard tokens.count >= 2 else {
@@ -763,7 +795,8 @@ struct ZXRun: AsyncParsableCommand {
 ///
 			let frame: Int
 
-/// What happens: keydown, keyup, chord, clear or joystick.
+/// What happens: keydown, keyup, chord, clear, or setJoystick (or
+/// setKempston, from older movies).
 ///
 			let action: String
 
@@ -775,9 +808,14 @@ struct ZXRun: AsyncParsableCommand {
 ///
 			let keys: [String]?
 
-/// The directions and fire held, for joystick.
+/// The directions and fire held, for setJoystick.
 ///
 			let joystick: [String]?
+
+/// The joystick, for setJoystick: kempston, sinclair1, sinclair2 or
+/// cursor. Kempston if absent.
+///
+			let joystickType: String?
 
 /// Initialize a new event.
 ///
@@ -786,20 +824,23 @@ struct ZXRun: AsyncParsableCommand {
 ///   - action: What happens.
 ///   - key: The key, for keydown and keyup.
 ///   - keys: The keys, for a chord.
-///   - joystick: The directions and fire held, for joystick.
+///   - joystick: The directions and fire held, for setJoystick.
+///   - joystickType: The joystick, for setJoystick.
 ///
 			init(
 				frame: Int,
 				action: String,
 				key: String? = nil,
 				keys: [String]? = nil,
-				joystick: [String]? = nil
+				joystick: [String]? = nil,
+				joystickType: String? = nil
 			) {
 				self.frame = frame
 				self.action = action
 				self.key = key
 				self.keys = keys
 				self.joystick = joystick
+				self.joystickType = joystickType
 			}
 		}
 	}
@@ -875,11 +916,12 @@ struct ZXRun: AsyncParsableCommand {
 						action: "clearAllKeys"
 					))
 
-				case .setKempston(let state):
+				case .setJoystick(let joystick, let state):
 					events.append(.init(
 						frame: clampedFrame,
-						action: "setKempston",
-						joystick: Self.canonicalJoystickTokens(from: state)
+						action: "setJoystick",
+						joystick: Self.canonicalJoystickTokens(from: state),
+						joystickType: joystick.rawValue
 					))
 			}
 		}
@@ -903,7 +945,7 @@ struct ZXRun: AsyncParsableCommand {
 //
 // - Returns: Its names: up, down, left, right, fire.
 //
-		private static func canonicalJoystickTokens(from state: ZXKempstonJoystickState) -> [String] {
+		private static func canonicalJoystickTokens(from state: ZXJoystickState) -> [String] {
 			var tokens: [String] = []
 			if state.contains(.up) {
 				tokens.append("up")
@@ -1203,6 +1245,10 @@ struct ZXRun: AsyncParsableCommand {
 			try writeSnapshot(snapshot, to: saveSnapshotPath)
 		}
 
+		if shouldDumpArtifacts, playback != nil {
+			print("Playback: \(machine.playedFrameCount) frames played\(machine.playbackError.map { ", stopped: \($0)" } ?? "")")
+		}
+
 		let hash = computeHash ? checkpointHashString(for: machine) : nil
 		return RunSummary(
 			totalCycles: totalCycles,
@@ -1236,6 +1282,7 @@ struct ZXRun: AsyncParsableCommand {
 			tzxSelectChoicePolicy: tzxSelectChoicePolicy
 		)
 		machine.fastTapeTrapPolicy = try resolvedFastTapeTrapPolicy()
+		machine.showsScreenSnow = !noSnow
 		if let loadSnapshotPath {
 			try loadSnapshot(from: loadSnapshotPath, into: machine)
 		}
@@ -1251,7 +1298,16 @@ struct ZXRun: AsyncParsableCommand {
 		for key in holdKey.compactMap({ ZXKey(argument: $0) }) {
 			machine.keyDown(key)
 		}
-		machine.setKempstonState(parseJoystickState(joystick))
+		machine.setJoystickState(parseJoystickState(joystick), on: parseJoystickType(joystickType) ?? .kempston)
+		if let playback {
+			let recording = try ZXInputRecording(data: Data(contentsOf: playback))
+			if let recordedModel = recording.model, recordedModel != machine.model {
+				throw ValidationError(
+					"\(playback.lastPathComponent) was recorded on a \(recordedModel.displayName): pass --model \(recordedModel.displayName.lowercased())"
+				)
+			}
+			try machine.play(recording)
+		}
 		return machine
 	}
 
@@ -1687,10 +1743,15 @@ struct ZXRun: AsyncParsableCommand {
 			case "clearkeys", "clearallkeys":
 				return [.clearAllKeys]
 
-			case "setkempston":
+			case "setjoystick", "setkempston":
 				let rawJoystickTokens = event.joystick ?? []
 				let state = try parseInputMovieJoystick(rawJoystickTokens, index: index, sourcePath: sourcePath)
-				return [.setKempston(state)]
+				guard let type = event.joystickType.map(parseJoystickType) ?? .kempston else {
+					throw ValidationError(
+						"Input movie event \(index) in \(sourcePath) has unknown joystick type '\(event.joystickType ?? "")'. Use kempston, sinclair1, sinclair2, or cursor."
+					)
+				}
+				return [.setJoystick(type, state)]
 
 			default:
 				throw ValidationError(
@@ -1769,8 +1830,8 @@ struct ZXRun: AsyncParsableCommand {
 		_ rawTokens: [String],
 		index: Int,
 		sourcePath: String
-	) throws -> ZXKempstonJoystickState {
-		var state = ZXKempstonJoystickState()
+	) throws -> ZXJoystickState {
+		var state = ZXJoystickState()
 		for token in rawTokens {
 			guard let bit = parseJoystickToken(token) else {
 				throw ValidationError(
@@ -1789,11 +1850,33 @@ struct ZXRun: AsyncParsableCommand {
 //
 // - Returns: The joystick state.
 //
-	private func parseJoystickState(_ tokens: [String]) -> ZXKempstonJoystickState {
-		tokens.reduce(into: ZXKempstonJoystickState()) { state, token in
+	private func parseJoystickState(_ tokens: [String]) -> ZXJoystickState {
+		tokens.reduce(into: ZXJoystickState()) { state, token in
 			if let bit = parseJoystickToken(token) {
 				state.insert(bit)
 			}
+		}
+	}
+
+// Parses a joystick's name: kempston, sinclair1, sinclair2 or cursor.
+//
+// - Parameters:
+//   - name: The name.
+//
+// - Returns: The joystick, or `nil`.
+//
+	private func parseJoystickType(_ name: String) -> ZXJoystick? {
+		switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+			case "kempston":
+				return .kempston
+			case "sinclair1", "sinclair":
+				return .sinclair1
+			case "sinclair2":
+				return .sinclair2
+			case "cursor":
+				return .cursor
+			default:
+				return nil
 		}
 	}
 
@@ -1804,7 +1887,7 @@ struct ZXRun: AsyncParsableCommand {
 //
 // - Returns: The direction or fire, or `nil`.
 //
-	private func parseJoystickToken(_ token: String) -> ZXKempstonJoystickState? {
+	private func parseJoystickToken(_ token: String) -> ZXJoystickState? {
 		switch token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
 			case "up":
 				return .up
@@ -1991,8 +2074,8 @@ struct ZXRun: AsyncParsableCommand {
 		  keyup <key>                       Queue key release
 		  keytap <key> [frames]             Hold key for N host frames then release
 		  clearkeys                         Queue release of all keys
-		  joystick none|<up down left right fire ...>
-		                                    Set Kempston state
+		  joystick [kempston|sinclair1|sinclair2|cursor] none|<up down left right fire ...>
+		                                    Set a joystick's state (Kempston if no type)
 		  saveframe <path>                  Save latest frame as PPM
 		  loaddisk <path> [a|b]             Insert .dsk image into a +3 drive
 		  loadtap <path>                    Insert TAP/TZX image
