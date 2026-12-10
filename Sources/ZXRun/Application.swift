@@ -37,6 +37,28 @@ struct ZXRun: AsyncParsableCommand {
 	@Option(name: .long, help: "Optional path to a TAP or TZX tape file to insert before execution", transform: URL.init(fileURLWithPath:))
 	var tap: URL?
 
+/// A `.dsk` disk image to put in the +3's drive A before running.
+///
+	@Option(name: .long, help: "Optional path to a .dsk disk image to put in the +3's drive A before execution", transform: URL.init(fileURLWithPath:))
+	var disk: URL?
+
+/// A `.dsk` disk image to put in the +3's drive B before running.
+///
+	@Option(name: .long, help: "Optional path to a .dsk disk image to put in the +3's drive B before execution", transform: URL.init(fileURLWithPath:))
+	var diskB: URL?
+
+/// Whether to pick the loader from the +3's start-up menu, which loads from
+/// the disk in drive A.
+///
+	@ArgumentParser.Flag(name: .long, help: "Pick the loader from the +3's start-up menu once it is up, to load from the disk (requires --disk and frame-based execution)")
+	var autoLoadDisk: Bool = false
+
+/// Where to write the disk in drive A afterwards, as an extended `.dsk`
+/// file.
+///
+	@Option(name: .long, help: "Optional output path for writing the disk in drive A as an extended .dsk file after execution", transform: URL.init(fileURLWithPath:))
+	var saveDisk: URL?
+
 /// The option TZX select blocks take, from 0. Defaults to the first.
 ///
 	@Option(name: .long, help: "0-based option index for TZX Select (0x28) blocks")
@@ -216,6 +238,18 @@ struct ZXRun: AsyncParsableCommand {
 			throw ValidationError("--auto-load-tape requires --frames mode (do not pass --cycles)")
 		}
 
+		if autoLoadDisk && disk == nil {
+			throw ValidationError("--auto-load-disk requires --disk")
+		}
+
+		if autoLoadDisk && autoLoadTape {
+			throw ValidationError("--auto-load-disk cannot be combined with --auto-load-tape")
+		}
+
+		if autoLoadDisk && cycles != nil {
+			throw ValidationError("--auto-load-disk requires --frames mode (do not pass --cycles)")
+		}
+
 		if inputMovie != nil && cycles != nil {
 			throw ValidationError("--input-movie requires --frames mode (do not pass --cycles)")
 		}
@@ -236,8 +270,8 @@ struct ZXRun: AsyncParsableCommand {
 			throw ValidationError("--repeat is not supported with --trace")
 		}
 
-		if repeatCount > 1 && (dumpFrame != nil || dumpAudio != nil || saveTap != nil || saveSnapshot != nil) {
-			throw ValidationError("--repeat cannot be combined with --dump-frame, --dump-audio, --save-tap, or --save-snapshot")
+		if repeatCount > 1 && (dumpFrame != nil || dumpAudio != nil || saveTap != nil || saveDisk != nil || saveSnapshot != nil) {
+			throw ValidationError("--repeat cannot be combined with --dump-frame, --dump-audio, --save-tap, --save-disk, or --save-snapshot")
 		}
 
 		if repeatCount > 1 && recordInputMovie != nil {
@@ -263,8 +297,8 @@ struct ZXRun: AsyncParsableCommand {
 			if cycles != nil || frames != nil {
 				throw ValidationError("--interactive cannot be combined with --cycles or --frames")
 			}
-			if dumpFrame != nil || dumpAudio != nil || saveTap != nil || saveSnapshot != nil {
-				throw ValidationError("--interactive cannot be combined with --dump-frame, --dump-audio, --save-tap, or --save-snapshot")
+			if dumpFrame != nil || dumpAudio != nil || saveTap != nil || saveDisk != nil || saveSnapshot != nil {
+				throw ValidationError("--interactive cannot be combined with --dump-frame, --dump-audio, --save-tap, --save-disk, or --save-snapshot")
 			}
 			if checkpointHash || expectHash != nil {
 				throw ValidationError("--interactive cannot be combined with --checkpoint-hash or --expect-hash")
@@ -627,6 +661,15 @@ struct ZXRun: AsyncParsableCommand {
 						}
 						try writeFrame(frame, to: outputURL)
 						print("Saved frame to \(outputURL.path()).")
+
+					case "loaddisk", "disk-load":
+						guard tokens.count >= 2 else {
+							throw ValidationError("Usage: loaddisk <path> [a|b]")
+						}
+						let inputURL = URL(fileURLWithPath: tokens[1])
+						let drive = tokens.count >= 3 && tokens[2].lowercased() == "b" ? 1 : 0
+						try machine.insertDisk(data: Data(contentsOf: inputURL), drive: drive)
+						print("Loaded disk: \(inputURL.path()) into drive \(drive == 0 ? "A" : "B").")
 
 					case "loadtap", "tap-load":
 						guard tokens.count >= 2 else {
@@ -1059,7 +1102,7 @@ struct ZXRun: AsyncParsableCommand {
 			for frame in 1...frameCount {
 				lastExecutedHostFrame = frame
 				replayMovie.apply(frame: frame, to: machine)
-				if autoLoadTape {
+				if autoLoadTape || autoLoadDisk {
 					autoLoadSequencer.applyIfReady(frame: frame, machine: machine)
 				}
 
@@ -1148,6 +1191,13 @@ struct ZXRun: AsyncParsableCommand {
 			try tapeData.write(to: saveTap, options: .atomic)
 		}
 
+		if shouldDumpArtifacts, let saveDisk {
+			guard let diskImage = machine.disk(inDrive: 0) else {
+				throw ValidationError("No disk in drive A to write.")
+			}
+			try diskImage.encodedData.write(to: saveDisk, options: .atomic)
+		}
+
 		if shouldDumpArtifacts, let saveSnapshotPath {
 			let snapshot = machine.makeSnapshot()
 			try writeSnapshot(snapshot, to: saveSnapshotPath)
@@ -1192,6 +1242,11 @@ struct ZXRun: AsyncParsableCommand {
 		if let tap {
 			let tapeData = try Data(contentsOf: tap)
 			try machine.insertTape(data: tapeData)
+		}
+		for (drive, url) in [disk, diskB].enumerated() {
+			if let url {
+				try machine.insertDisk(data: Data(contentsOf: url), drive: drive)
+			}
 		}
 		for key in holdKey.compactMap({ ZXKey(argument: $0) }) {
 			machine.keyDown(key)
@@ -1790,7 +1845,7 @@ struct ZXRun: AsyncParsableCommand {
 		loaderStartReached: inout Bool
 	) throws -> MachineStepResult {
 		frameCounter += 1
-		if autoLoadTape {
+		if autoLoadTape || autoLoadDisk {
 			autoLoadSequencer.applyIfReady(frame: frameCounter, machine: machine)
 		}
 		let result = try machine.stepHostFrame60Hz()
@@ -1939,6 +1994,7 @@ struct ZXRun: AsyncParsableCommand {
 		  joystick none|<up down left right fire ...>
 		                                    Set Kempston state
 		  saveframe <path>                  Save latest frame as PPM
+		  loaddisk <path> [a|b]             Insert .dsk image into a +3 drive
 		  loadtap <path>                    Insert TAP/TZX image
 		  savetap <path>                    Save tape deck TAP image
 		  loadsnapshot <path>               Restore machine snapshot

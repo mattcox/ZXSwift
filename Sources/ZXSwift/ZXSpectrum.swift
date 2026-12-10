@@ -488,6 +488,74 @@ public final class ZXSpectrum {
 		tapeDeck.makeTapeImage()?.encodedTAPData()
 	}
 
+/// Puts a `.dsk` disk image in one of the +3's drives.
+///
+/// - Parameters:
+///   - data: The whole file.
+///   - drive: 0 for drive A, or 1 for drive B, which putting a disk in plugs
+///   in.
+///
+/// - Throws: ``ZXError/invalidDiskImage(reason:)`` if it can't be parsed, or
+/// ``ZXError/noDiskDrive(_:)`` if the model isn't a +3.
+///
+	public func insertDisk(data: Data, drive: Int = 0) throws {
+		try insertDisk(ZXDiskImage(data: data), drive: drive)
+	}
+
+/// Puts a disk in one of the +3's drives.
+///
+/// - Parameters:
+///   - disk: The disk.
+///   - drive: 0 for drive A, or 1 for drive B, which putting a disk in plugs
+///   in.
+///
+/// - Throws: ``ZXError/noDiskDrive(_:)`` if the model isn't a +3.
+///
+	public func insertDisk(_ disk: ZXDiskImage, drive: Int = 0) throws {
+		guard machine.bus.disk != nil else {
+			throw ZXError.noDiskDrive(model)
+		}
+		machine.bus.disk?.insert(disk, drive: drive)
+	}
+
+/// Takes the disk out of one of the +3's drives.
+///
+/// - Parameters:
+///   - drive: 0 for drive A, or 1 for drive B.
+///
+	public func ejectDisk(drive: Int = 0) {
+		machine.bus.disk?.insert(nil, drive: drive)
+	}
+
+/// The disk in one of the +3's drives, with anything written to it.
+///
+/// - Parameters:
+///   - drive: 0 for drive A, or 1 for drive B.
+///
+/// - Returns: The disk, or `nil` if the drive is empty or there is none.
+///
+	public func disk(inDrive drive: Int = 0) -> ZXDiskImage? {
+		guard let drives = machine.bus.disk?.drives, drives.indices.contains(drive) else {
+			return nil
+		}
+		return drives[drive].disk
+	}
+
+/// Whether the disk in one of the +3's drives has been written to since it
+/// was put in.
+///
+/// - Parameters:
+///   - drive: 0 for drive A, or 1 for drive B.
+///
+/// - Returns: Whether it has changed.
+///
+	public func isDiskModified(inDrive drive: Int = 0) -> Bool {
+		guard let drives = machine.bus.disk?.drives, drives.indices.contains(drive) else {
+			return false
+		}
+		return drives[drive].isModified
+	}
+
 /// Presses a key at the start of the next step.
 ///
 /// - Parameters:
@@ -1282,6 +1350,11 @@ public extension ZXSpectrum {
 ///
 		let ay: AY38910.Snapshot?
 
+/// The disk controller and its drives, with their disks, on the +3. Absent
+/// in snapshots saved before the +3 was added.
+///
+		let disk: ZXDiskController?
+
 /// The fraction of a sample the sample clock carries.
 ///
 		let sampleClockRemainder: Int
@@ -1332,6 +1405,7 @@ extension ZXSpectrum: SnapshotCodableMachine {
 			ulaReadCount: bus.ulaReadCount,
 			beeperHigh: bus.sound.beeperHigh,
 			ay: bus.sound.ay?.makeSnapshot(),
+			disk: bus.disk,
 			sampleClockRemainder: bus.sound.sampleClock.remainder,
 			nextSampleCycle: bus.sound.nextSampleCycle,
 			ayCycle: bus.sound.ayCycle,
@@ -1403,6 +1477,9 @@ extension ZXSpectrum: SnapshotCodableMachine {
 		}
 		else {
 			restored.bus.sound.ay?.reset()
+		}
+		if let disk = hardware.disk, restored.bus.disk != nil {
+			restored.bus.disk = disk
 		}
 		restored.bus.sound.sampleClock.remainder = hardware.sampleClockRemainder
 		restored.bus.sound.nextSampleCycle = hardware.nextSampleCycle

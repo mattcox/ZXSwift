@@ -339,6 +339,7 @@ public struct ZXMachine: Sendable {
 
 		cpu.cycles -= length
 		bus.sound.frameDidEnd(cycles: length)
+		bus.disk?.frameDidEnd(cycles: length)
 		tapeCycle -= length
 		if tapeEventCycle != Int.max {
 			tapeEventCycle -= length

@@ -129,6 +129,13 @@ public extension Model {
 		paging == .plus3
 	}
 
+/// Whether the model has a disk controller and drive: the +3.
+///
+	@inlinable
+	var hasDiskDrive: Bool {
+		self == .spectrumPlus3
+	}
+
 /// The T-states from one frame interrupt to the next.
 ///
 	@inlinable

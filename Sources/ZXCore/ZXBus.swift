@@ -10,8 +10,9 @@ import EmulatorKit
 import Z80Core
 
 /// Everything the Spectrum's Z80 is wired to: memory, the ULA's port
-/// (keyboard, border, speaker, tape), the Kempston joystick, and on the 128K
-/// and later the paging ports and the AY chip.
+/// (keyboard, border, speaker, tape), the Kempston joystick, on the 128K
+/// and later the paging ports and the AY chip, and on the +3 the disk
+/// controller.
 ///
 /// Times are frame T-states, as the CPU counts them: the machine starts the
 /// CPU's count again at every frame.
@@ -62,6 +63,10 @@ public struct ZXBus: Z80Bus, Sendable {
 ///
 	public var beam = ZXBeam()
 
+/// The disk controller and its drives, on the +3.
+///
+	public var disk: ZXDiskController?
+
 /// Initialize a new bus with the ROM in place and everything else as at
 /// power-on.
 ///
@@ -73,6 +78,7 @@ public struct ZXBus: Z80Bus, Sendable {
 		memory = ZXMemory(model: model, rom: rom)
 		contention = ZXContention(model: model)
 		sound = ZXSound(model: model)
+		disk = model.hasDiskDrive ? ZXDiskController(cpuClockHz: model.cpuClockHz) : nil
 	}
 
 /// Puts the ports and memory back as at power-on, apart from the ROM.
@@ -87,6 +93,7 @@ public struct ZXBus: Z80Bus, Sendable {
 		ulaReadCount = 0
 		sound.reset()
 		beam = ZXBeam()
+		disk?.reset()
 	}
 
 	@inline(__always)
@@ -183,6 +190,12 @@ public struct ZXBus: Z80Bus, Sendable {
 			// BFFD reads it too on the +2A and +3.
 			//
 			value = register
+		}
+		else if port & 0xE002 == 0x2000 && disk != nil {
+			// The disk controller on the +3: its status register at 2FFD, and
+			// its data register at 3FFD.
+			//
+			value = port & 0x1000 == 0 ? disk!.readStatus(at: cycle) : disk!.readData(at: cycle)
 		}
 		else {
 			// The bus is sampled 3 T-states into the I/O cycle, after any
@@ -291,6 +304,12 @@ public struct ZXBus: Z80Bus, Sendable {
 					// 1FFD: decoded from A15 to A12 as 0001, and A1 low.
 					//
 					memory.writePlus3PagingRegister(value)
+					disk?.setMotor(memory.plus3PagingRegister & 0x08 != 0, at: cycle)
+				}
+				else if port & 0xF002 == 0x3000 {
+					// 3FFD: the disk controller's data register, on the +3.
+					//
+					disk?.writeData(value, at: cycle)
 				}
 		}
 		switch port & 0xC002 {

@@ -25,6 +25,14 @@ public enum ZXError: Error {
 ///
 	case invalidTapeImage(reason: String)
 
+/// A disk image couldn't be parsed.
+///
+	case invalidDiskImage(reason: String)
+
+/// The model has no disk drive: only the +3 does.
+///
+	case noDiskDrive(Model)
+
 /// A snapshot can't be restored into this machine.
 ///
 	case invalidSnapshot(reason: String)

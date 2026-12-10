@@ -142,6 +142,14 @@ python3 Scripts/generate-baseline-tap.py --output /tmp/baseline.tap
 xcrun swift run ZXRun --model 48k --tap /tmp/baseline.tap --auto-load-tape --frames 900
 ```
 
+Load from a disk on the +3, picking the loader from its start-up menu, and write the disk back with anything saved to it:
+
+```bash
+xcrun swift run ZXRun --model +3 --disk /path/to/game.dsk --auto-load-disk --frames 900 --save-disk /tmp/game.dsk
+```
+
+`--disk-b` puts a second disk in drive B.
+
 Interactive commands:
 
 - `status`
@@ -153,6 +161,7 @@ Interactive commands:
 - `joystick none|up|down|left|right|fire ...`
 - `saveframe <path>`
 - `loadtap <path>` / `savetap <path>`
+- `loaddisk <path> [a|b]`
 - `loadsnapshot <path>` / `savesnapshot <path>`
 - `hash`
 - `quit`

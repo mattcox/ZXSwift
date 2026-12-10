@@ -1655,6 +1655,37 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 		XCTAssertEqual(afterStep & 0x01, 0x00)
 	}
 
+	func testPlus3SnapshotKeepsTheDisksAndOnlyThePlus3TakesThem() throws {
+		var disk = ZXDiskImage(cylinderCount: 40)
+		disk.setTrack(
+			ZXDiskImage.Track(sectors: [ZXDiskImage.Sector(cylinder: 0, head: 0, record: 1, sizeCode: 2, data: [UInt8](repeating: 0x5A, count: 512))]),
+			cylinder: 0,
+			side: 0
+		)
+		let machine = try ZXSpectrum(model: .spectrumPlus3, romProvider: BundleROMProvider())
+		try machine.insertDisk(disk)
+		try machine.insertDisk(ZXDiskImage(cylinderCount: 80, sideCount: 2), drive: 1)
+		for _ in 0..<20 {
+			_ = try machine.stepHostFrame60Hz()
+		}
+
+		let encoder = PropertyListEncoder()
+		encoder.outputFormat = .binary
+		let decoded = try PropertyListDecoder().decode(ZXSpectrum.Snapshot.self, from: encoder.encode(machine.makeSnapshot()))
+		let restored = try ZXSpectrum(model: .spectrumPlus3, romProvider: BundleROMProvider())
+		try restored.restore(snapshot: decoded)
+
+		XCTAssertEqual(restored.disk(inDrive: 0), disk)
+		XCTAssertEqual(restored.disk(inDrive: 1)?.sideCount, 2)
+		XCTAssertFalse(restored.isDiskModified(inDrive: 0))
+
+		let plus2A = try ZXSpectrum(model: .spectrumPlus2A, romProvider: BundleROMProvider())
+		XCTAssertThrowsError(try plus2A.insertDisk(disk)) { error in
+			XCTAssertEqual(error as? ZXError, .noDiskDrive(.spectrumPlus2A))
+		}
+		XCTAssertNil(plus2A.disk(inDrive: 0))
+	}
+
 	func testSpectrumSnapshotRoundTripRestoresHostClockPhase() throws {
 		let provider = StaticROMProvider(roms: [
 			.spectrum16K: Data(repeating: 0x00, count: 16 * 1024)
