@@ -39,20 +39,24 @@ let package = Package(
 	],
 	dependencies: [
 		.package(
-			path: "../AY38910"
+			url: "https://github.com/mattcox/AY38910",
+			branch: "main"
 		),
 		.package(
-			path: "../EmulatorKit"
+			url: "https://github.com/mattcox/EmulatorKit",
+			branch: "main"
 		),
 		.package(
 			url: "https://github.com/apple/swift-argument-parser",
 			from: Version(1, 4, 0)
 		),
 		.package(
-			path: "../UPD765"
+			url: "https://github.com/mattcox/UPD765",
+			branch: "main"
 		),
 		.package(
-			path: "../Z80"
+			url: "https://github.com/mattcox/Z80",
+			branch: "main"
 		)
 	],
 	targets: [

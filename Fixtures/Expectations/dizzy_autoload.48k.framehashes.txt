@@ -1,5 +1,5 @@
 # Host-frame milestones for Fixtures/Movies/dizzy_autoload.movie.json
-# Requires ZXSWIFT_DIZZY_TZX_PATH (or fallback local Downloads path) in smoke script.
+# Requires ZXSWIFT_DIZZY_TZX_PATH, the path to a local copy of the game's tape, in the smoke script.
 2195:8D4A1A7139C73B3D
 2795:8D4A1A7139C73B3D
 3495:8D4A1A7139C73B3D

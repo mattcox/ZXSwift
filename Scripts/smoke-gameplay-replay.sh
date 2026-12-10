@@ -43,8 +43,8 @@ case "${SCENARIO}" in
     EXPECTATIONS_PATH="${ROOT_DIR}/Fixtures/Expectations/dizzy_autoload.48k.framehashes.txt"
     FRAMES="3495"
 
-    TAPE_PATH="${ZXSWIFT_DIZZY_TZX_PATH:-/path/to/Dizzy.tzx}"
-    if [[ ! -f "${TAPE_PATH}" ]]; then
+    TAPE_PATH="${ZXSWIFT_DIZZY_TZX_PATH:-}"
+    if [[ -z "${TAPE_PATH}" || ! -f "${TAPE_PATH}" ]]; then
       echo "Missing tape fixture: ${TAPE_PATH}" >&2
       echo "Set ZXSWIFT_DIZZY_TZX_PATH to a local Dizzy .tzx path." >&2
       exit 1

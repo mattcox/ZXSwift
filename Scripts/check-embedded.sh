@@ -12,6 +12,7 @@
 
 set -euo pipefail
 
+# The packages are checked out side by side, as their manifests expect.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 
 # Module name and source directory, in dependency order.

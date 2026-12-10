@@ -2116,11 +2116,8 @@ final class ZXSpectrumRuntimeTests: XCTestCase {
 			throw XCTSkip("Set ZXSWIFT_RUN_EXTERNAL_TAPE_MATRIX=1 to run external fixture matrix tests.")
 		}
 
-		let explicitPath = ProcessInfo.processInfo.environment["ZXSWIFT_DIZZY_TZX_PATH"]
-		let fallbackPath = "/path/to/Dizzy.tzx"
-		let path = explicitPath ?? fallbackPath
-		guard FileManager.default.fileExists(atPath: path) else {
-			throw XCTSkip("External fixture not found at \(path)")
+		guard let path = ProcessInfo.processInfo.environment["ZXSWIFT_DIZZY_TZX_PATH"], FileManager.default.fileExists(atPath: path) else {
+			throw XCTSkip("Set ZXSWIFT_DIZZY_TZX_PATH to a local Dizzy .tzx file.")
 		}
 
 		let tapeData = try Data(contentsOf: URL(fileURLWithPath: path))
