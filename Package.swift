@@ -45,7 +45,7 @@ let package = Package(
 		),
 		.package(
 			url: "https://github.com/mattcox/AY38910",
-			from: Version(0, 1, 0)
+			from: Version(0, 1, 1)
 		),
 		.package(
 			url: "https://github.com/mattcox/EmulatorKit",

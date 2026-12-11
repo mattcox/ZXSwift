@@ -144,12 +144,12 @@ public struct ZXSound: Sendable {
 
 		let speaker = Int(speakerSample)
 		while nextSampleCycle <= cycle {
-			chip.advance(cycles: nextSampleCycle - ayCycle)
+			let chipSample = chip.nextSample(advancingBy: nextSampleCycle - ayCycle)
 			ayCycle = nextSampleCycle
 			// The two together stay well inside 16 bits, so nothing needs
 			// clamping.
 			//
-			let level = speaker + chip.mixedSample() * Self.ayLevel / AY38910.maximumSample
+			let level = speaker + chipSample * Self.ayLevel / AY38910.maximumSample
 			samples.append(Int16(truncatingIfNeeded: level))
 			nextSampleCycle += sampleClock.nextInterval()
 		}
