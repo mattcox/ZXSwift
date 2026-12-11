@@ -360,6 +360,38 @@ struct ZXMachineTests {
 		#expect(machine.bus.memory.read(0x7FFE) == 0x0C, "The return address pushed was after the HALT")
 	}
 
+	@Test("A stopped tape's time stays put from frame to frame, so it can't run out of range on a long run")
+	func stoppedTapeTimeStaysPut() {
+		var machine = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K))
+		for _ in 0..<3 {
+			let result = machine.run(for: Model.spectrum48K.cyclesPerFrame)
+			#expect(result.endedFrame)
+		}
+		#expect(machine.frameCount == 3 && machine.tapeCycle == 0)
+
+		// A playing tape's time moves back with each frame, as the frame's
+		// T-states start again.
+		//
+		// 400 bytes of short pulses last longer than a frame.
+		//
+		let timings = ZXTapeDataTimings(
+			pilotPulseCycles: 100,
+			pilotPulseCount: 4,
+			syncFirstPulseCycles: 10,
+			syncSecondPulseCycles: 20,
+			zeroBitPulseCycles: 30,
+			oneBitPulseCycles: 60,
+			usedBitsInLastByte: 8
+		)
+		machine.loadTapeBlock(ZXTapeSignal(body: .data(bytes: Array(repeating: 0, count: 400), timings: timings), pauseCycles: 0))
+		_ = machine.run(for: 1_000)
+		machine.startTape()
+		let started = machine.tapeCycle
+		while !machine.run(for: Model.spectrum48K.cyclesPerFrame).endedFrame {
+		}
+		#expect(machine.isTapePlaying && machine.tapeCycle < started)
+	}
+
 	@Test("Each row is drawn from the screen and border as the beam crosses it")
 	func rows() {
 		var machine = ZXMachine(model: .spectrum48K, rom: rom(.spectrum48K))

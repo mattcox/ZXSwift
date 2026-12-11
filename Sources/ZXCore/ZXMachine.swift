@@ -162,6 +162,7 @@ public struct ZXMachine: Sendable {
 		isPlayingBack = false
 		stopTape()
 		tape = ZXTapePlayer()
+		tapeCycle = 0
 		startFrame()
 	}
 
@@ -526,7 +527,14 @@ public struct ZXMachine: Sendable {
 		cpu.cycles -= length
 		bus.sound.frameDidEnd(cycles: length)
 		bus.disk?.frameDidEnd(cycles: length)
-		tapeCycle -= length
+		if isTapePlaying {
+			// A stopped tape's time isn't used, and starting the tape sets
+			// it, so it's only moved while the tape plays: moved every
+			// frame, it would pass Int's lowest value on a 32-bit processor
+			// after about 10 minutes.
+			//
+			tapeCycle -= length
+		}
 		if tapeEventCycle != Int.max {
 			tapeEventCycle -= length
 		}
