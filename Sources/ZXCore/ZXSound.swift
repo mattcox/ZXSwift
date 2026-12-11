@@ -26,9 +26,31 @@ public struct ZXSound: Sendable {
 ///
 	public private(set) var beeperHigh = false
 
-/// The sound chip of the 128K and later, clocked at half the CPU clock.
+/// The sound chip of the 128K and later, clocked at half the CPU clock, or
+/// nil on the 16K and 48K.
 ///
-	public var ay: AY38910?
+	public var ay: AY38910? {
+		get {
+			hasAY ? chip : nil
+		}
+		set {
+			if let newValue {
+				chip = newValue
+			}
+			hasAY = newValue != nil
+		}
+	}
+
+/// Whether the machine has the AY chip.
+///
+	public private(set) var hasAY: Bool
+
+/// The AY chip, which only sounds when ``hasAY`` is set. Kept out of an
+/// optional so the bus and the sample loop change it in place: changing it
+/// through an optional copies all of it out and back, which on a
+/// microcontroller costs more than the change itself.
+///
+	var chip = AY38910(clockDivider: 2)
 
 /// Samples made and not yet taken by the host.
 ///
@@ -52,7 +74,7 @@ public struct ZXSound: Sendable {
 ///   - model: The Spectrum the sound belongs to.
 ///
 	public init(model: Model) {
-		ay = model.hasAY ? AY38910(clockDivider: 2) : nil
+		hasAY = model.hasAY
 		var clock = RateConverter(sourceRate: model.cpuClockHz, targetRate: Self.sampleRate)
 		nextSampleCycle = clock.nextInterval()
 		sampleClock = clock
@@ -63,7 +85,7 @@ public struct ZXSound: Sendable {
 ///
 	public mutating func reset() {
 		beeperHigh = false
-		ay?.reset()
+		chip.reset()
 		samples.removeAll(keepingCapacity: true)
 	}
 
@@ -98,7 +120,9 @@ public struct ZXSound: Sendable {
 ///
 	public mutating func writeAYRegister(_ value: UInt8, at cycle: Int) {
 		catchUp(to: cycle)
-		ay?.writeSelectedRegister(value)
+		if hasAY {
+			chip.writeSelectedRegister(value)
+		}
 	}
 
 /// Makes every sample due up to frame T-state `cycle`.
@@ -107,10 +131,9 @@ public struct ZXSound: Sendable {
 ///   - cycle: The frame T-state.
 ///
 	public mutating func catchUp(to cycle: Int) {
-		// The 16K and 48K have only the speaker: its level, without looking
-		// at the AY, which costs a copy of it for every sample.
+		// The 16K and 48K have only the speaker: its level, without the AY.
 		//
-		if case .none = ay {
+		if !hasAY {
 			let sample = speakerSample
 			while nextSampleCycle <= cycle {
 				samples.append(sample)
@@ -119,12 +142,15 @@ public struct ZXSound: Sendable {
 			return
 		}
 
+		let speaker = Int(speakerSample)
 		while nextSampleCycle <= cycle {
-			if ay != nil {
-				ay?.advance(cycles: nextSampleCycle - ayCycle)
-				ayCycle = nextSampleCycle
-			}
-			samples.append(mixedSample())
+			chip.advance(cycles: nextSampleCycle - ayCycle)
+			ayCycle = nextSampleCycle
+			// The two together stay well inside 16 bits, so nothing needs
+			// clamping.
+			//
+			let level = speaker + chip.mixedSample() * Self.ayLevel / AY38910.maximumSample
+			samples.append(Int16(truncatingIfNeeded: level))
 			nextSampleCycle += sampleClock.nextInterval()
 		}
 	}
@@ -147,19 +173,6 @@ public struct ZXSound: Sendable {
 // loudest reach about three quarters of it.
 //
 	private static let ayLevel = 6_300
-
-// The speaker and the AY mixed. The two together stay well inside 16 bits,
-// so nothing needs clamping.
-//
-// - Returns: The sample.
-//
-	private func mixedSample() -> Int16 {
-		var sample = Int(speakerSample)
-		if let chip = ay?.mixedSample() {
-			sample += chip * Self.ayLevel / AY38910.maximumSample
-		}
-		return Int16(truncatingIfNeeded: sample)
-	}
 
 // The speaker on its own, as a sample.
 //

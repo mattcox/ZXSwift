@@ -325,15 +325,15 @@ public struct ZXBus: Z80Bus, Sendable {
 		else if port & 0x00FF == 0x001F {
 			value = kempston.rawValue
 		}
-		else if port & 0xC002 == 0xC000, let register = sound.ay?.readSelectedRegister() {
+		else if port & 0xC002 == 0xC000 && sound.hasAY {
 			// FFFD: the AY's selected register (128K and later).
 			//
-			value = register
+			value = sound.chip.readSelectedRegister()
 		}
-		else if port & 0xC002 == 0x8000 && memory.model.paging == .plus3, let register = sound.ay?.readSelectedRegister() {
+		else if port & 0xC002 == 0x8000 && memory.model.paging == .plus3 && sound.hasAY {
 			// BFFD reads it too on the +2A and +3.
 			//
-			value = register
+			value = sound.chip.readSelectedRegister()
 		}
 		else if port & 0xE002 == 0x2000 && disk != nil {
 			// The disk controller on the +3: its status register at 2FFD, and
@@ -363,6 +363,7 @@ public struct ZXBus: Z80Bus, Sendable {
 //
 // - Returns: The byte.
 //
+	@inline(__always)
 	private func floatingBus(at cycle: Int) -> UInt8 {
 		let model = memory.model
 		guard !model.hasGateArray else {
@@ -399,6 +400,7 @@ public struct ZXBus: Z80Bus, Sendable {
 //
 // - Returns: The frame T-state.
 //
+	@inline(__always)
 	private func ioWriteCycle(_ port: UInt16, at cycle: Int) -> Int {
 		let delay = memory.isContendedWithoutMemoryRequest(port) ? contention.delay(at: cycle) : 0
 		return cycle &+ delay &+ 1
@@ -439,34 +441,52 @@ public struct ZXBus: Z80Bus, Sendable {
 					writePagingRegister(value, at: ioWriteCycle(port, at: cycle))
 				}
 			case .plus3:
-				if port & 0xC002 == 0x4000 {
-					// 7FFD: decoded from A15 low, A14 high and A1 low.
-					//
-					writePagingRegister(value, at: ioWriteCycle(port, at: cycle))
-				}
-				else if port & 0xF002 == 0x1000 {
-					// 1FFD: decoded from A15 to A12 as 0001, and A1 low.
-					//
-					memory.writePlus3PagingRegister(value)
-					disk?.setMotor(memory.plus3PagingRegister & 0x08 != 0, at: cycle)
-				}
-				else if port & 0xF002 == 0x3000 {
-					// 3FFD: the disk controller's data register, on the +3.
-					//
-					disk?.writeData(value, at: cycle)
-				}
+				outputPlus3(port, value, at: cycle)
 		}
 		switch port & 0xC002 {
 			case 0xC000:
 				// FFFD: selects an AY register.
 				//
-				sound.ay?.selectRegister(value)
+				if sound.hasAY {
+					sound.chip.selectRegister(value)
+				}
 			case 0x8000:
 				// BFFD: writes it.
 				//
 				sound.writeAYRegister(value, at: cycle)
 			default:
 				break
+		}
+	}
+
+// Writes to the +2A and +3's own ports: the paging at 7FFD and 1FFD, which
+// also runs the disk motor, and the disk controller's data register at
+// 3FFD. Kept out of output(), as changing the disk controller through its
+// optional sets aside room for a copy of it, which output() would otherwise
+// set aside on every OUT on every model.
+//
+// - Parameters:
+//   - port: The port's address.
+//   - value: The value written.
+//   - cycle: The frame T-state of the write.
+//
+	@inline(never)
+	private mutating func outputPlus3(_ port: UInt16, _ value: UInt8, at cycle: Int) {
+		if port & 0xC002 == 0x4000 {
+			// 7FFD: decoded from A15 low, A14 high and A1 low.
+			//
+			writePagingRegister(value, at: ioWriteCycle(port, at: cycle))
+		}
+		else if port & 0xF002 == 0x1000 {
+			// 1FFD: decoded from A15 to A12 as 0001, and A1 low.
+			//
+			memory.writePlus3PagingRegister(value)
+			disk?.setMotor(memory.plus3PagingRegister & 0x08 != 0, at: cycle)
+		}
+		else if port & 0xF002 == 0x3000 {
+			// 3FFD: the disk controller's data register, on the +3.
+			//
+			disk?.writeData(value, at: cycle)
 		}
 	}
 }
